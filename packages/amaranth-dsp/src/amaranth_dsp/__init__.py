@@ -1,0 +1,13 @@
+"""amaranth_dsp: streaming DSP blocks for Amaranth HDL, built around a 60 MS/s complex sample stream.
+
+Modules (import them directly; nothing is imported here, so `import amaranth_dsp` stays cheap):
+
+    ddc        Ddc: per-channel down-converter (exact oscillator, CIC, serial symmetric FIR) + design_taps
+    premix     Premix: fixed complex frequency shift (the first stages of Ddc)
+    pfb        Pfb: 2x oversampled polyphase filter bank + design_prototype, bin_for_offset, numpy models
+    fft        Fft: streaming prime-factor / mixed-radix FFT, one sample per clock, + bit-exact fft_golden
+    bandpower  BankPower, BandMon: per-bin power accumulators and an ADC rail counter, reported as tagged words
+    logenc     log_encode: 8-bit log code, 8 codes per octave of power (gateware and numpy)
+    synth_pfb  script: Yosys resource count of Premix + both Pfbs (python -m amaranth_dsp.synth_pfb OUTDIR)
+"""
+__version__ = "0.1.0"

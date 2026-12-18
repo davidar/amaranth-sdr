@@ -1,0 +1,202 @@
+# amaranth-ieee802154
+
+IEEE 802.15.4 blocks for [Amaranth HDL](https://amaranth-lang.org/): the 2.4 GHz O-QPSK PHY under Thread and
+Zigbee (a non-coherent receiver and a half-sine modulator) and the timing-critical parts of the lower MAC that an
+OpenThread radio co-processor (RCP) expects from its radio (CSMA-CA with CCA, the ACK wait, Frame Pending by
+source match). The receiver is bit-exact with a numpy model, so the model's long sensitivity runs stand for the
+gateware.
+
+| Module | Block | What it does |
+|---|---|---|
+| `amaranth_ieee802154.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
+| `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
+| `amaranth_ieee802154.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
+| | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
+| | `MacTx` | Unslotted CSMA-CA with CCA, the ACK wait, one result word per transmitted frame |
+| `amaranth_ieee802154.model` | | numpy golden models: constants, frame building, waveform generator, bit-exact `tx_golden` and `rx_model` |
+| `amaranth_ieee802154.simutil` | | simulator harnesses `run_rx`, `run_tx` |
+| `amaranth_ieee802154.sweep` | | packet error rate sweep on the model: `python -m amaranth_ieee802154.sweep 300` |
+
+Provenance: extracted from a private SDR station project, where 11 of these receivers ran at once behind a
+channeliser on an AD9361-based Kintex-7 FPGA board. Status: tested in simulation, gateware bit-exact against the
+numpy models; on that hardware it received live Thread traffic, its frames were acknowledged by commercial Thread
+devices, and the MAC blocks served an OpenThread RCP that attached to a Thread network. Version 0.1.0, not on
+PyPI. Depends on [amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI and energy.
+
+## Quick start
+
+```sh
+git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
+pip install -e amaranth-dsp -e "amaranth-ieee802154[test]"
+cd amaranth-ieee802154 && python -m pytest -q -m "not slow"     # 33 tests, under a minute
+```
+
+```python
+import numpy as np
+from amaranth_ieee802154 import model, simutil
+
+psdu = model.with_fcs(bytes([0x41, 0x88, 0x2A, 0xCD, 0xAB, 0xFF, 0xFF, 0x34, 0x12]) + b"hello")
+i60, q60 = model.tx_golden(model.ppdu(psdu))         # bit-exact ZigbeeTx output, 60 MS/s
+x = np.concatenate([np.zeros(200), model.tx_to_rx_rate(i60, q60), np.zeros(200)])  # to 10 MS/s
+i, q = np.round(x.real * 8000).astype(int), np.round(x.imag * 8000).astype(int)
+events = simutil.run_rx(i, q)                        # ZigbeeRx gateware in Amaranth's simulator (~15 s)
+assert events == model.rx_model(i, q)                # event for event with the numpy model
+print(model.frames_from_events(events)[0][2] == psdu)  # True
+```
+
+Requires Python 3.11 or newer, Amaranth 0.5, numpy and scipy. Tested locally with Python 3.14, Amaranth 0.5.10,
+numpy 2.5 and scipy 1.18; the repository's CI runs the fast tests on Python 3.12 and 3.13.
+
+## Interface contract
+
+### Clock and sample rate
+
+- One clock domain at 120 MHz.
+- `ZigbeeRx` takes 10 MS/s complex samples (5 per chip) and needs at least 4 clocks between input strobes; behind
+  a `Ddc` or a 12-bin channeliser it gets one every 12 clocks. 5 samples per chip is built into the receiver
+  (`model.SPS`) and is not a parameter.
+- `ZigbeeTx` produces 60 MS/s (30 samples per chip, `model.TX_SPS`), one sample every second clock while busy,
+  self-timed from the start of the frame. It is not locked to an external sample strobe.
+- `MacTx(sym_clocks=1920)` counts one 16 us symbol as 1920 clocks; pass another value for another clock.
+
+### Blocks
+
+#### `ZigbeeRx()`
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `i_in`, `q_in` | in | s16 | 10 MS/s channel samples |
+| `stb_in` | in | 1 | one per sample, at least 4 clocks apart |
+| `data`, `stb` | out | 8, 1 | PSDU bytes (FCS included) |
+| `sof` | out | 1 | after the PHR (32 us after the SFD); `length` and `rssi` valid from here |
+| `length` | out | 7 | PHR frame length |
+| `eof` | out | 1 | after the last byte; `crc_ok`, `ack_req`, `seq` valid with it and held |
+| `crc_ok`, `ack_req` | out | 1 | `crc_ok` needs length >= 5 |
+| `seq` | out | 8 | MAC sequence number |
+| `rssi` | out | 16 | log code (`amaranth_dsp.logenc`) of the power filter, latched after the SFD |
+| `busy` | out | 1 | locked to a frame, from acquisition to abort or `eof` |
+| `energy` | out | 8 | the same power filter every sample, log-encoded (for CCA) |
+| `carrier` | out | 1 | busy past the first confirmed preamble symbol (CCA carrier sense) |
+
+One 16x16 multiplier, no CFO correction. Sensitivity under "Headline results" below.
+
+#### `ZigbeeTx()`
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `data`, `valid`, `ready`, `last` | in/in/out/in | 8, 1, 1, 1 | PHR + PSDU bytes, first byte starts the frame |
+| `gen_crc` | in | 1 | sampled with the first byte: append the FCS (the PHR must still count it) |
+| `i`, `q` | out | s16 | amplitude 2047 (12 bits) |
+| `stb`, `busy` | out | 1 | `stb` every second clock while busy, nothing when idle |
+
+Preamble and SFD are prepended. An underrun ends the frame cleanly but truncated.
+
+#### `FrameParse()`, `SrcMatch(n_short=8, n_ext=8)`, `MacTx(sym_clocks=1920)`
+
+`FrameParse` watches a receiver's `sof`/`data`/`stb` and holds `ftype` (3), `fp`, `ar`, `seq` (8), `src_mode`
+(2), `src` (64) and `dreq` until the next frame. It handles frame versions 0, 1 and 2 (802.15.4-2015 Table 7-2
+PAN ID compression), sequence number suppression and the auxiliary security header. `parse_header(psdu)` is
+the Python reference.
+
+`SrcMatch` is written through `cmd` (32) / `cmd_stb` (operation in `cmd[31:24]`: `CMD_SRC_SHORT` 0x24,
+`CMD_SRC_EXT` 0x25, `CMD_SRC_CLEAR` 0x26; other values are ignored, so the port can share a command bus) and
+answers `req`/`mode`/`addr`/`dreq`/`pend_all` with `pending` two clocks later.
+
+`MacTx` runs CSMA-CA (`max_backoffs`, `min_be`, `max_be`), CCA by energy (`cca_ed`, `cca_thresh` against
+`energy`) and/or carrier sense (`cca_cs`, `rx_busy`), asks the top level to transmit with `tx_req`, waits
+`ack_wait` symbols for a matching ACK (`rx_eof`, `rx_crc_ok`, `rx_ftype`, `rx_seq`, `rx_fp`) and reports
+`res` (24 bits: status, seq, ACK frame pending, busy CCA count) on `res_stb`. Status values are `ST_ACKED`,
+`ST_NO_ACK`, `ST_CAF` and `ST_SENT`.
+
+Every MAC setting is a plain input port. The constants `CMD_PUSH3`, `CFG_*`, `MAC_CFG_DEFAULTS` and
+`SRC_TX_RESULT` in `mac.py` record how the design these blocks came from packed them into its host command words;
+the blocks do not use them. The top level that wires these together (receivers, address filter, automatic-ACK
+timing, the TX buffer and TX state machine) is not part of this package; `docs/MAC_NOTES.md` has the full port
+tables and describes what that top level has to do.
+
+## Headline results
+
+### Receiver structure
+
+Non-coherent, no carrier-offset estimate, one multiplier:
+
+1. `b[n] = sign Im(x[n]·conj(x[n−5]))`: the MSK frequency sign over one chip, amplitude-independent; ±200 kHz
+   only rotates the 90° phase step by ±36°. One 16×16 multiplier is time-shared over 4 products per sample.
+2. The last 160 bits (one symbol) are matched against each symbol's frequency pattern with every chip spread over
+   all 5 of its sample phases (a 155-bit Hamming match). Summing the five phases instead of slicing one sample
+   per chip is worth ~3 dB (symbol error rate 9 % vs 29 % at Ec/N0 = 0 dB, on the model) and needs no multiplier.
+3. Search: symbol-0 match every sample; the first hit ≥ 106/155 opens a 4-sample window whose peak sets timing.
+4. Sync: 16 symbols × 3 timing offsets matched serially through one pipelined popcount at every symbol end; the
+   best offset moves the timing ±1 sample per symbol (tracks ±80 ppm over 127 bytes).
+5. Preamble, SFD, PHR, PSDU, CRC-16 in line.
+
+### Sensitivity
+
+Model (bit-exact with the gateware), PER of 20-byte PSDUs, 300 frames per point. Ec/N0 = chip energy over complex
+noise PSD, noise white at 10 MS/s before the channel filter.
+
+| CFO / clock | 0 dB | 1 | 2 | 3 | 4 | 5 | 6 dB |
+|---|---|---|---|---|---|---|---|
+| 0 | 0.99 | 0.87 | 0.39 | 0.053 | 0.013 | 0 | 0 |
+| ±100 kHz | 1.00 | 0.93 | 0.49 | 0.11 | 0.013 | 0 | 0 |
+| ±200 kHz | 1.00 | 1.00 | 0.86 | 0.39 | 0.077 | 0 | 0 |
+| ±200 kHz, ±80 ppm | 1.00 | 1.00 | 0.84 | 0.38 | 0.043 | 0.003 | 0 |
+
+Under 1 % PER at about 5 dB Ec/N0 at the worst ±200 kHz (4 dB at zero offset). With a 10 dB noise figure that is
+about −96 dBm at the antenna, against the standard's −85 dBm requirement. No false frames in 2 s (20 M samples)
+of filtered noise on the model. These are simulation numbers; nothing has been measured against a reference
+receiver or signal generator.
+
+### Resources
+
+| Block | Tool | LUT | FF | DSP |
+|---|---|---|---|---|
+| `ZigbeeRx` | Yosys 0.48 `synth_intel_alm -family cyclonev` | ~1,410 ALUT | 1,522 | 1 |
+| `ZigbeeTx` | same | ~300 ALUT | 137 | 0 |
+| `FrameParse` | Yosys 0.72 `synth_xilinx -family xc7` | ~71 | 116 | 0 |
+| `SrcMatch` | same | ~630 | 679 | 0 |
+| `MacTx` | same | ~175 | 110 | 0 |
+
+These are Yosys estimates, not vendor reports. The receiver closed timing at 125 MHz in Quartus (Cyclone V) and,
+11 at a time, at 120 MHz in Vivado on an xc7k325t, inside a complete design.
+
+## Design notes
+
+- [`docs/PHY_NOTES.md`](docs/PHY_NOTES.md): receiver and modulator: structure, port notes, sensitivity tables,
+  test coverage, timing fixes, resources, limitations.
+- [`docs/MAC_NOTES.md`](docs/MAC_NOTES.md): `FrameParse`, `SrcMatch`, `MacTx`: full port tables, CSMA-CA and CCA
+  design, ACK wait, Frame Pending, timings, what the top level must provide, the Spinel/OpenThread mapping.
+
+## Tests
+
+```sh
+python -m pytest -q                 # from this directory: 39 tests, about 3 minutes
+python -m pytest -q -m "not slow"   # 33 tests, under a minute
+```
+
+The six `slow` tests (over 10 s each in Amaranth's simulator) run the receiver gateware against the model on
+long streams: back-to-back frames, noise, forced false acquisitions, near-threshold frames, the TX-to-RX
+loopback and the carrier-sense check. The tests need amaranth-dsp: installed, or the sibling `../amaranth-dsp/src`
+in a source checkout (set in `pyproject.toml`).
+
+The constants are checked against the standard: the symbol-to-chip table of IEEE Std 802.15.4 (O-QPSK PHY,
+2450 MHz band), the CRC-16/KERMIT check value and the standard's worked FCS example.
+
+## Status and limitations
+
+- Checked in simulation, gateware against the numpy models event for event. Both ends of the simulation are
+  this package's own code; the constants are what tie them to the standard.
+- Has run on hardware inside a complete receiver design, on an AD9361-based board: the receiver decoded live Thread
+  traffic, data frames from the modulator were acknowledged by commercial Thread devices, its automatic ACKs
+  were decoded by the board's own receiver in over-the-air loopback, and the MAC blocks served as the radio of
+  an OpenThread RCP that attached to a Thread network. Nothing has been measured against a reference receiver.
+- No CFO estimation (200 kHz costs about 1 dB) and hard decisions only.
+- One frame at a time per receiver: a stronger frame arriving mid-frame is lost.
+- No IE parsing: 2015-version frames with IEs are never treated as Data Requests, and there are no Enhanced
+  ACKs, so no Thread 1.2 CSL. Frame Pending is set only for Data Requests.
+- The CCA energy threshold is in digital log units and needs calibrating per receiver gain.
+- Retries are left to the host.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE).

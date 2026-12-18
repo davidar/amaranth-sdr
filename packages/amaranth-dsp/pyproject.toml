@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaranth-dsp"
+version = "0.1.0"
+description = "Streaming DSP blocks for Amaranth HDL: down-converter, polyphase filter bank, prime-factor FFT, band power"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David A Roberts" }]
+requires-python = ">=3.11"
+dependencies = [
+    "amaranth[builtin-yosys]>=0.5,<0.6",     # builtin-yosys: Verilog/RTLIL export without a system Yosys
+    "numpy",
+    "scipy",
+]
+keywords = ["amaranth", "hdl", "fpga", "dsp", "sdr", "fft", "polyphase", "channelizer"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: Communications :: Ham Radio",
+    "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# "src" lets `python -m pytest` run from a checkout without installing the package.
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = ["slow: takes more than ~10 s in Amaranth's Python simulator (deselect with -m 'not slow')"]
