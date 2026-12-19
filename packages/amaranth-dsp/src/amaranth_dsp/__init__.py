@@ -3,6 +3,8 @@
 Modules (import them directly; nothing is imported here, so `import amaranth_dsp` stays cheap):
 
     ddc        Ddc: per-channel down-converter (exact oscillator, CIC, serial symmetric FIR) + design_taps
+    tunable_ddc  TunableDdc: down-converter tuned at run time (32-bit NCO, CIC /R/2 with R from 16 ratios, 47-tap
+               compensating FIR /2) + nearest_ratio, inc_for, bit-exact model
     premix     Premix: fixed complex frequency shift (the first stages of Ddc)
     pfb        Pfb: 2x oversampled polyphase filter bank + design_prototype, bin_for_offset, numpy models
     fft        Fft: streaming prime-factor / mixed-radix FFT, one sample per clock, + bit-exact fft_golden

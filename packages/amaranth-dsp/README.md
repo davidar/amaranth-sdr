@@ -9,6 +9,7 @@ bit for bit.
 | Module | Block | What it does |
 |---|---|---|
 | `amaranth_dsp.ddc` | `Ddc` | One channel: exact whole-MHz oscillator, order-4 CIC, serial symmetric FIR |
+| `amaranth_dsp.tunable_ddc` | `TunableDdc` | One channel tuned at run time: 32-bit NCO, order-5 CIC with a run-time ratio, compensating FIR; 16 output rates 7.5 MS/s to 250 kS/s |
 | `amaranth_dsp.premix` | `Premix` | Shifts the whole window by a whole number of MHz (the first stages of `Ddc`) |
 | `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |
@@ -25,7 +26,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 47 tests, about 30 s
+python -m pytest -q                    # 64 tests, about 40 s
 ```
 
 ```python
@@ -82,6 +83,27 @@ that qualifies the data beside it.
 Mixes by `-offset_mhz` (an integer), decimates by `decim` in the CIC and filters with `taps` (symmetric,
 signed 16-bit, unity DC gain = 2^15; `design_taps("zigbee")` is 19 taps for 10 MS/s out, `design_taps("ble")`
 27 taps for 4 MS/s out). `model_gain(decim)` gives the in-band amplitude gain from the 12-bit input.
+
+#### `TunableDdc(in_bits=12)`
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `i_in`, `q_in` | in | s`in_bits` | wideband samples (`in_bits` <= 12) |
+| `stb_in` | in | 1 | one strobe per input sample, at most every second clock |
+| `inc` | in | 32 | phase increment: the component at `inc / 2^32 * fs` comes out at DC (`inc_for(offset_hz)`) |
+| `ratio` | in | 4 | index into `RATIOS` = 8 10 12 16 20 24 30 32 40 48 60 64 80 100 120 240 (`nearest_ratio(rate)`) |
+| `gain` | in | 3 | output x 2^gain, saturating |
+| `i`, `q` | out | s16 | channel samples at fs / `RATIOS[ratio]`; unity gain = a 12-bit full-scale tone at 2047 x 16 |
+| `stb` | out | 1 | output strobe |
+| `ratio_active`, `inc_active` | out | 4, 32 | the settings the emitted samples belong to |
+| `epoch`, `muted` | out | 1 | a setting changed (one clock); outputs being suppressed after a ratio change |
+
+NCO with a 12-bit phase into a 1024-entry quarter-wave table (spurs <= -72 dBc), complex mix, order-5 CIC decimating
+by R/2 (ratio chosen at run time; a change clears it and mutes the first 30 outputs), then a 47-tap symmetric FIR
+decimating by 2 whose coefficients are chosen per ratio: they undo that ratio's CIC droop and carry the gain trim the
+per-ratio shift leaves, so the gain is the same for every R. Measured on the quantised taps: passband ripple within
+0.03 dB up to 80% of the output Nyquist and FIR + CIC stopband below -84 dB for every R; CIC alias bands folding onto
+that passband below -60 dB. `model()` is bit-exact. Yosys estimate: ~2,600 LUT + 52 RAM64M / 2,350 FF / 8 DSP / 2 RAMB18.
 
 #### `Premix(shift_mhz=-1, in_bits=12)`
 
@@ -184,7 +206,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 47 tests, about 30 s
+python -m pytest -q        # from this directory, no install needed: 64 tests, about 40 s
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or
