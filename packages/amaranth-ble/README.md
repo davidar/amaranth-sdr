@@ -169,37 +169,23 @@ evidence that ties them to real devices is on-air (next section).
 ## Status and limitations
 
 - Checked in simulation, gateware against the numpy models packet for packet. Both ends of a simulated link are this
-  package's own code; the specification checks and the hardware record are what tie them to real devices.
+  package's own code; the specification checks and the hardware record below tie them to real devices.
 - On hardware (the parent project's receiver design, one AD9361-based board, ordinary home radio environment):
-  - advertising packets from commercial devices received continuously on channels 37 and 38, including a
-    10-hour soak;
-  - connection following: data-channel packets of live connections between commercial devices decoded with good
-    CRCs, the receiver programmed with each connection's access address and CRCInit from its CONNECT_IND and the
-    channel predicted with algorithm #1 or #2 (the Python references here), through channel-map and
-    connection-parameter updates. This also confirmed the CRCInit bit order for asymmetric values;
-  - transmit timing: a packet started a fixed delay after a received packet's end gave a 150 µs turnaround at
-    the gateware's ports within ±117 ns in simulation, and the design's measured loopback put the radio's own
-    round-trip latency at 1.45 µs;
-  - active scanning: scan requests sent 150 µs after a peripheral's advertising packet were answered by it
-    (92 % of requests on channel 38, 85 % on channel 37, with the shortfall in decoding the responses);
-  - a full link layer: a BLE controller running on a soft CPU in the same design used `BleRx` and `BleTx` to
-    advertise, scan, connect to an off-the-shelf peripheral, run GATT reads, writes and notifications, pair, bond
-    and re-encrypt the link with the stored key (19 Dec 2026).
+  - advertising packets from commercial devices received continuously on channels 37 and 38, including a 10-hour soak;
+  - connection following: data-channel packets of live connections decoded with good CRCs, the receiver programmed
+    from each CONNECT_IND and the channel predicted with algorithm #1 or #2 (the Python references here), through
+    channel-map and connection-parameter updates;
+  - timed transmit: 150 µs turnaround for active scanning, answered by a peripheral 85-92 % of the time;
+  - a full link layer: a BLE controller on a soft CPU in the same design used `BleRx` and `BleTx` to advertise, scan,
+    connect, run GATT, pair, bond and re-encrypt with the stored key (December 2026).
 
-  The timing logic, the address matching for active scanning and the link-layer controller belong to the parent
-  design, not to this package; `Csa2` was not part of any design that ran on hardware.
-- Receive window in that deployment: one 60 MS/s window at 2429 MHz covers 2402-2458 MHz, i.e. advertising channels
-  37 and 38 and data channels 0-26 but not advertising channel 39 or data channels 27-36. A central can keep its
-  connections inside the window with its channel map; as a peripheral (or when following other devices'
-  connections) it misses the events that land above 2458 MHz, about a quarter of them with all channels in use.
-  This is a property of that radio setup, not of the blocks.
-- LE 1M only: no LE 2M, no Coded PHY. One packet at a time per receiver; a packet that starts during a false sync
-  is lost. No timing or DC tracking within a packet (fine for 50 ppm and PDUs up to 257 bytes).
-- Noise triggers: with the default thresholds, receivers on empty channels sync on noise and interference several
-  times a second each on real hardware (their CRCs fail). Thresholds were chosen from model runs, not tuned on
-  captures.
-- `rssi` is relative (a log code); calibrating to dBm needs the radio's gain and a reference.
-- The modulator has no power ramp.
+  The timing logic, the address matching and the controller belong to the parent design, not to this package.
+- LE 1M only. One packet at a time per receiver; no timing or DC tracking within a packet (fine for 50 ppm and PDUs
+  up to 257 bytes).
+- Receivers on empty channels sync on noise a few times a second each (those frames fail CRC); the thresholds came
+  from model runs rather than captures.
+- `rssi` is a relative log code; dBm needs the radio's gain and a reference. The modulator has no power ramp.
+- `Csa2` has so far run only in simulation.
 
 ## Licence
 
