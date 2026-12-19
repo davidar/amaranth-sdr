@@ -10,6 +10,7 @@ bit for bit.
 |---|---|---|
 | `amaranth_dsp.ddc` | `Ddc` | One channel: exact whole-MHz oscillator, order-4 CIC, serial symmetric FIR |
 | `amaranth_dsp.premix` | `Premix` | Shifts the whole window by a whole number of MHz (the first stages of `Ddc`) |
+| `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |
 | `amaranth_dsp.fft` | `Fft` | Streaming FFT, one sample in and one bin out per clock, n any product of 2, 3, 4 and 5 |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
