@@ -224,9 +224,8 @@ formal harness in this package.
   garbles one sample of every bin, silently. The FFT has no error flag.
 - Band power codes are relative (log digital power). Converting to dBm needs a calibration of the whole
   receive chain.
-- The BLE half of the band power is scaled to match the RSSI of a BLE receiver that is not published here
-  (constants `MAG_SCALE`, `EMA_BIAS` in `bandpower.py`); the 802.15.4 half matches `ZigbeeRx` in
-  amaranth-ieee802154.
+- The BLE half of the band power is scaled to match the RSSI of `BleRx` in amaranth-ble (constants `MAG_SCALE`,
+  `EMA_BIAS` in `bandpower.py`); the 802.15.4 half matches `ZigbeeRx` in amaranth-ieee802154.
 - The notes in `docs/` were written while the blocks were built and still record what was unknown at the time.
   Where integration answered a question, the notes say so.
 

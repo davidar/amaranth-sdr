@@ -99,7 +99,7 @@ m = (15625 >> 10) & 7 = 7, code (13 - 2) · 8 + 7 = **95 from both**. Measured (
 to 23000: equal at every level except 30, where the receiver reads 14 and the band 13 (the EMA's floor bias in the
 linear zone). For noise both are the mean of x; the RSSI is one EMA sample, the band a 0.1 s mean.
 
-BLE. The BLE receiver this was designed with (BleRx, not published) reports log_encode of an EMA (alpha 1/16) of its CORDIC magnitude: the input is shifted left by 2 and 12
+BLE. The BLE receiver this was designed with (`BleRx` in amaranth-ble) reports log_encode of an EMA (alpha 1/16) of its CORDIC magnitude: the input is shifted left by 2 and 12
 CORDIC iterations multiply by K = 1.64676, so the magnitude is 4K · |z| = 6.587 |z|; the EMA, e += (mag - e) >> 4,
 settles 0-15 LSBs under its input, 7.5 on average. The bank reports log_encode(round(4K · 1024) · isqrt(mean(i² + q²))
 >> 10 - 8): the rms amplitude scaled the same way, less the EMA's bias. For a constant-envelope signal (GFSK, a
@@ -161,7 +161,6 @@ The band words let that trade be watched continuously instead of in short snapsh
 ## Limitations and open questions
 
 - Codes are relative; dBm needs a calibration of the whole receive chain per gain setting, outside this block.
-- The BLE scale is matched to a particular BLE receiver's RSSI (CORDIC gain and EMA bias, constants in
-  `bandpower.py`) that is not published with this package. For another BLE receiver, change `MAG_SCALE` and
-  `EMA_BIAS` or ignore the match.
+- The BLE scale is matched to the RSSI of `BleRx` in amaranth-ble (CORDIC gain and EMA bias, constants in
+  `bandpower.py`). For another BLE receiver, change `MAG_SCALE` and `EMA_BIAS` or ignore the match.
 - No gain loop is built; the section above is a plan.
