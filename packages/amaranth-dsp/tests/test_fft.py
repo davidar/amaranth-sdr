@@ -201,3 +201,18 @@ def test_other_plans(n, radices, pfa):
     frames = rand_frames(rng, n, 6)
     out, _ = run_fft(dut, frames)
     check_frames(out, frames, n, radices=radices, pfa=pfa)
+
+
+def test_64_point_radix4_17bit():
+    """The Wi-Fi CSI receiver's FFT (megagw/wifi: Fft(64, 17), radices 4, 4, 4): back-to-back frames with full-scale
+    input, then strobe gaps, bit-exact against fft_golden."""
+    rng = np.random.default_rng(64)
+    dut = Fft(64, 17)
+    frames = rand_frames(rng, 64, 3, amp=1 << 16)
+    out, _ = run_fft(dut, frames)
+    check_frames(out, frames, 64, width=17)
+    dut = Fft(64, 17)
+    stb = (rng.random(64 * 4 * 3) < 0.4).astype(int)
+    frames = rand_frames(rng, 64, 2, amp=1 << 16)
+    out, _ = run_fft(dut, frames, stb=stb)
+    check_frames(out, frames, 64, width=17)

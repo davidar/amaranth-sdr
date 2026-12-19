@@ -16,6 +16,10 @@ bit for bit.
 | `amaranth_dsp.fft` | `Fft` | Streaming FFT, one sample in and one bin out per clock, n any product of 2, 3, 4 and 5 |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
 | `amaranth_dsp.logenc` | `log_encode` | 8-bit log code, 8 codes per octave of power (Amaranth and numpy versions) |
+| `amaranth_dsp.nco` | `NcoMix` | Complex multiply by a 32-bit-phase NCO (TunableDdc's quarter-wave table), mixer or derotator, loadable start phase |
+| `amaranth_dsp.decimfir` | `DecimFir` | Decimating symmetric FIR for a complex stream, products spread over the strobe period on a few multipliers (e.g. a 67-tap third-band filter, 60 to 20 MS/s) |
+| `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
+| `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
 
 Provenance: extracted from a private SDR station project, where these blocks fed 40 receivers at once on an
 AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact against the numpy models; received live

@@ -21,4 +21,16 @@ First release, split out of a private SDR project.
 - `Fft`: streaming prime-factor / mixed-radix FFT for any n built from 2, 3, 4 and 5, one sample per clock.
 - `BankPower`, `BandMon`: per-bin power and ADC rail reports.
 - `log_encode`: 8-codes-per-octave log encoding.
-- numpy models for every block, bit-exact with the gateware; 64 tests.
+- `NcoMix`: complex multiply by a numerically controlled oscillator (TunableDdc's 32-bit accumulator and
+  quarter-wave table); mixer (e^-j) or derotator (e^+j), start phase loadable per burst, floor or rounded output,
+  optional saturation; latency 4; `ncomix_golden`.
+- `DecimFir`: decimating symmetric FIR for a complex stream: snapshot of the delay line every D inputs, the products
+  (symmetric pairs through a pre-adder, zero taps skipped) spread over the D x period clocks on `lanes` multipliers
+  per rail; exact accumulation, round half up, saturation; `decim_golden`. The Wi-Fi third-band filter (67 taps, /3,
+  6 clocks per output) uses 4 lanes per rail.
+- `Cordic`: pipelined CORDIC, vectoring or rotation per sample, 32-bit phase, iters + 1 clocks, a tag travels along;
+  `cordic_golden`.
+- `Viterbi`: soft-decision decoder for the K = 7 (133, 171) code: 16-bit wrapping metrics, 8 butterflies per clock
+  (5 clocks a trellis step), decision RAM with sliding traceback (64 back, 32 out), terminated or best-state end,
+  valid/ready input with zero for punctured positions; `viterbi_golden`.
+- numpy models for every block, bit-exact with the gateware.
