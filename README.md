@@ -1,7 +1,7 @@
 # amaranth-sdr
 
 Gateware building blocks for software-defined radio receivers and transmitters in
-[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Three Python
+[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Five Python
 packages live here, each installable on its own:
 
 - **[amaranth-dsp](packages/amaranth-dsp)**: streaming DSP for a wideband complex sample stream (60 MS/s from an
@@ -20,6 +20,16 @@ packages live here, each installable on its own:
   at 16 dB Eb/N0 within ±150 kHz on the bit-exact model), a GFSK modulator with CRC-24 and whitening (and a raw
   mode for other 1 Mbit/s GFSK framings), and data-channel selection: Python references for algorithms #1 and #2
   and algorithm #2 as a small FSM. Depends on amaranth-dsp.
+- **[amaranth-fx3](packages/amaranth-fx3)**: a bus master for the Cypress/Infineon EZ-USB FX3 GPIF II synchronous
+  slave FIFO: four DMA threads become four packet streams inside the FPGA (host to FPGA data and control, FPGA to
+  host data and responses), each across its own clock-crossing FIFO, with the packet-multiple padding rule and
+  any-length packets. Implemented from the written protocol spec in its docs; pin-level FX3 model bench and a bounded
+  model check of the bus contract ship with it. Independent of the other packages.
+- **[amaranth-ad9361](packages/amaranth-ad9361)**: the FPGA side of the AD9361 data port in CMOS mode (dual port,
+  full duplex, DDR) for Xilinx 7-series, 1R1T and 2R2T at run time, deriving the radio sample clock from DATA_CLK,
+  with a pin guard that keeps the transmit pads high-impedance until enabled and checks them while running.
+  Implemented from the written spec in its docs; a bounded equivalence check against a frozen golden netlist ships
+  with it. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -35,7 +45,8 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
-pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]"
+pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]" \
+            -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -49,6 +60,8 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 72 tests, about 40 s
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 74, about 80 s
+(cd packages/amaranth-fx3 && python -m pytest -q)                        # 24 tests, about a minute (Icarus bench and formal checks when the tools are present)
+(cd packages/amaranth-ad9361 && python -m pytest -q)                     # 31 tests, seconds (needs yosys for the equivalence check)
 ```
 
 The tests run in Amaranth's Python simulator; no FPGA tools are needed. CI runs the fast set on Python 3.12
