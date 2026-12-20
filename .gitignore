@@ -9,3 +9,7 @@ venv/
 *.vcd
 *.v
 *.il
+
+# generated Verilog is ignored, except these shipped sources
+!packages/amaranth-fx3/bench/*.v
+!packages/amaranth-ad9361/tests/golden/*.v
