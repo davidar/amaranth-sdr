@@ -1,7 +1,7 @@
 # amaranth-sdr
 
 Gateware building blocks for software-defined radio receivers and transmitters in
-[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Five Python
+[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Six Python
 packages live here, each installable on its own:
 
 - **[amaranth-dsp](packages/amaranth-dsp)**: streaming DSP for a wideband complex sample stream (60 MS/s from an
@@ -31,6 +31,11 @@ packages live here, each installable on its own:
   LVDS mode (2R2T on SERDES with per-lane delay taps, automatic frame search, and a loopback/PRBS checker for tap
   calibration). Implemented from the written specs in its docs; bounded equivalence checks against frozen golden
   netlists ship with it. Independent of the other packages.
+- **[amaranth-wifi](packages/amaranth-wifi)**: IEEE 802.11 PHY blocks. An OFDM channel-state (CSI) receiver, a
+  streaming OFDM receiver (all eight legacy rates, end strobe in time for a SIFS acknowledgement) and a DSSS 1/2 Mbit/s
+  receiver and transmitter for an access point, an OFDM modulator with beacon timestamp insertion, and a block that
+  ties them to a small real-time MAC (SIFS ACKs, CSMA/CA). The transmitter matches the IEEE 802.11-2024 Annex I.1
+  example frame. Depends on amaranth-dsp.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -38,8 +43,9 @@ notes (derivations, latencies, resource estimates, test coverage, and the limita
 Provenance: extracted from a private SDR station project, where these blocks ran on an AD9361-based Kintex-7 FPGA
 board. Status: tested in simulation, gateware bit-exact against the numpy models; on that hardware they received
 live Thread and Bluetooth LE traffic, the modulator's frames were acknowledged by commercial Thread devices, the
-MAC blocks served an OpenThread RCP that attached to a Thread network, and the BLE blocks followed live connections
-and carried a link-layer controller that connected to and paired with a BLE peripheral. Nothing has been measured
+MAC blocks served an OpenThread RCP that attached to a Thread network, the BLE blocks followed live connections
+and carried a link-layer controller that connected to and paired with a BLE peripheral, and the Wi-Fi blocks carried
+an access point that a phone joined and a client that joined a WPA2 network. Nothing has been measured
 against reference test equipment. Version 0.1.0 of each; not on PyPI.
 
 ## Install
@@ -47,7 +53,7 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
 pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]" \
-            -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]"
+            -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -63,6 +69,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 74, about 80 s
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 24 tests, about a minute (Icarus bench and formal checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 31 tests, seconds (needs yosys for the equivalence check)
+(cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 ```
 
 The tests run in Amaranth's Python simulator; no FPGA tools are needed. CI runs the fast set on Python 3.12

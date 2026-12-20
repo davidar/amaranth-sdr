@@ -1,0 +1,6 @@
+include CHANGELOG.md
+recursive-include docs *.md
+recursive-include tests *.py
+include src/amaranth_wifi/_fastdsp.c
+recursive-include src/amaranth_wifi/vectors *.json
+recursive-include src/amaranth_wifi *.cpp

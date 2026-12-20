@@ -1,0 +1,86 @@
+"""The bit-exact DSSS receiver model (dsss_fixed): loopback at 1 and 2 Mbit/s with carrier offset, timing offset and
+noise; false-alarm checks; the chunked front end; header CRC; the transmitter model against the standard's
+constants; air recordings against airmac's float DSSS receiver (marker `air`)."""
+import os
+import zlib
+
+import numpy as np
+import pytest
+
+from amaranth_wifi import dsss_fixed as D
+from amaranth_wifi import dsss_eval as E
+from amaranth_wifi import fixed as fx
+
+
+def test_crc16_plcp_reference():
+    # the 802.11 DSSS PLCP header CRC (15.3.3.6) agrees with dsss.py's float model
+    from amaranth_wifi import dsss
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        bits = list(rng.integers(0, 2, 32))
+        assert D.crc16_bits(bits) == list(dsss.crc16_plcp(np.array(bits, np.uint8)))
+
+
+def test_front_end_chunked_equals_whole():
+    rng = np.random.default_rng(0)
+    raw = rng.integers(-2000, 2000, (50_000, 2)).astype(np.int16)
+    inc = fx.inc_for(18e6)
+    a, b = D.front60(raw[:, 0], raw[:, 1], inc)
+    parts = list(D.front60_chunks(raw, inc, chunk=7001))
+    assert np.array_equal(a, np.concatenate([p[0] for p in parts]))
+    assert np.array_equal(b, np.concatenate([p[1] for p in parts]))
+
+
+@pytest.mark.parametrize("rate,short", [(0, False), (1, False), (1, True)])
+@pytest.mark.parametrize("cfo", [-150e3, -46e3, 0.0, 46e3, 150e3])
+def test_loopback_cfo_timing(rate, short, cfo):
+    rng = np.random.default_rng(int(abs(cfo)) + rate)
+    ok = 0
+    for k in range(4):
+        psdu = E.data_frame(40, rng)
+        oi, oq = D.tx_frame(psdu, rate, short)
+        i, q = E.channel(oi + 1j * oq, 8, rng, cfo, int(rng.integers(0, 60)))
+        rx = D.receive60(i, q, 0, mac=E.MAC)
+        ok += sum(f.fcs_ok and f.psdu == psdu for f in rx.frames)
+        ack = [e for e in rx.events if e[0] == "ack"]
+        assert len(ack) == 1 and ack[0][2] == int.from_bytes(E.STA, "little")
+        f = [f for f in rx.frames if f.fcs_ok][0]
+        assert abs(f.cfo_hz - cfo) < 8e3
+    assert ok == 4
+
+
+def test_no_false_frames_on_noise():
+    rng = np.random.default_rng(5)
+    for sd in (3, 200):
+        x = sd * (rng.standard_normal(600_000) + 1j * rng.standard_normal(600_000))
+        rx = D.receive60(np.round(x.real).astype(int), np.round(x.imag).astype(int), 0)
+        assert rx.cnt["frames"] == 0 and rx.cnt["hdr_crc"] == 0
+
+
+def test_ack_psdu_and_tx_constants():
+    ra = bytes.fromhex("0a294dd8b458")
+    p = D.ack_psdu(ra, 0)
+    assert p[:2] == b"\xd4\x00" and p[4:10] == ra and zlib.crc32(p[:10]).to_bytes(4, "little") == p[10:]
+    pre, hdr, data = D.ppdu_bits(p, 0)
+    assert len(pre) == 144 and len(hdr) == 48 and len(data) == 112
+    assert hdr[:8] == D._bits(0x0A, 8) and hdr[16:32] == D._bits(112, 16)
+    assert D.first_chip_offset() == D.PULSE_HALF == 24
+
+
+from amaranth_wifi import airrec
+
+# user recordings that have an airmac reference decode next to them (<name>.airmac.json, from airmac.py --out)
+CASES = [p for p in airrec.recordings() if os.path.exists(p[:-4] + ".airmac.json")]
+
+
+@pytest.mark.air
+@pytest.mark.skipif(not CASES, reason="no air recordings with an airmac reference (set AMARANTH_WIFI_AIR_DIR)")
+@pytest.mark.parametrize("path", CASES, ids=os.path.basename)
+def test_air_against_airmac(path):
+    """The bit-exact DSSS model finds at least 85 % of the header-valid DSSS frames the float decoder found."""
+    from amaranth_wifi import dsss_air
+    fc, lo = airrec.meta(path)
+    rx = dsss_air.run_file(path, fc, lo=lo)
+    res = dsss_air.compare(rx, path[:-4] + ".airmac.json")
+    assert res["found"] >= 0.85 * res["ref_hdr_ok"]
+    assert res["fcs_ok_both"] == res["ref_fcs_ok"]          # every frame the reference got with a good FCS, too

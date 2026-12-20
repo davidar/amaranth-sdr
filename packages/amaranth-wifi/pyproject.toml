@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaranth-wifi"
+version = "0.1.0"
+description = "IEEE 802.11 OFDM and DSSS PHY blocks and numpy models for Amaranth HDL"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David A Roberts" }]
+requires-python = ">=3.11"
+dependencies = [
+    "amaranth[builtin-yosys]>=0.5,<0.6",     # builtin-yosys: Verilog/RTLIL export without a system Yosys
+    "amaranth-dsp>=0.1,<0.2",
+    "numpy",
+    "scipy",
+]
+keywords = ["amaranth", "hdl", "fpga", "wifi", "802.11", "ofdm", "dsss", "csi", "sdr"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: Communications",
+    "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+amaranth_wifi = ["_fastdsp.c", "vectors/*.json", "vcsi/*.cpp", "vaprx/*.cpp"]
+
+[tool.pytest.ini_options]
+# "src" lets `python -m pytest` run from a checkout without installing; "../amaranth-dsp/src" finds the sibling
+# amaranth-dsp in the same source tree when it is not installed (ignored when the directory does not exist).
+pythonpath = ["src", "../amaranth-dsp/src"]
+testpaths = ["tests"]
+markers = [
+    "slow: long simulations (Verilator builds, minutes); deselect with -m 'not slow'",
+    "air: needs user-supplied air recordings (AMARANTH_WIFI_AIR_DIR, see amaranth_wifi.airrec); slow",
+]

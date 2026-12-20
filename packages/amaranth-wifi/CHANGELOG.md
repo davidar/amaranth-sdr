@@ -1,0 +1,20 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First release, split out of a private SDR project.
+
+- `WifiCsi`: 802.11a/g OFDM channel-state receiver at 60 MS/s in (mixer, third-band /3 decimator, STF detector,
+  CFO, LTF timing and channel estimate, L-SIG, HT-SIG detection, FCS check of 6 and 9 Mbit/s frames), one record of
+  52 CSI values per frame, with an SNR / CFO record gate, a rate limiter and a status record.
+- `WifiApRx`: streaming OFDM receiver for an access point, all eight legacy rates, address table, an end-of-frame
+  strobe in time for a SIFS ACK, energy and frame CCA.
+- `DsssRx` / `DsssTx`: clause 15/16 DSSS at 1 and 2 Mbit/s (long and short preamble; CCK headers recognised).
+- `WifiTx`: OFDM modulator for all eight legacy rates with an x3 interpolator to 60 MS/s, a fast ACK path and
+  beacon TSF insertion.
+- `WifiAp`: the receivers and transmitters with a small real-time MAC (SIFS ACKs, CSMA/CA, two-frame TX buffer,
+  TSF, ACK wait).
+- numpy models: a float OFDM receive front end, bit-exact fixed-point models of every gateware block, a
+  transmitter with management-frame builders checked against the IEEE Std 802.11-2024 Annex I.1 example, an
+  all-rate demodulator, a blind DSSS beacon reader; Verilator harnesses for the two OFDM receivers; air-recording
+  tools.

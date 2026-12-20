@@ -1,0 +1,272 @@
+# AP receive path: the streaming 802.11 OFDM receiver (WifiApRx)
+
+Status: simulation only. The fixed-point model `aprx_fixed.py` and the RTL `aprx.py` (WifiApRx) agree
+word for word in every test that has been run: synthetic frames at all eight rates, AWGN down to 8 dB, carrier and
+clock offset of ±25 ppm, HT frames, a 1500-byte 54 Mbit/s frame, the address table and ACK strobe, and 0.3 s of a
+real air recording. These notes describe the receiver alone; `ap.py` (WifiAp) wires it to the DSSS receiver, the
+transmitters and a real-time MAC for an access point.
+
+Files:
+
+| File | What |
+|---|---|
+| `aprx_fixed.py` | Bit-exact model. This is the specification. `receiver()` runs a stream; `emitted_words()` gives the words. |
+| `aprx.py` | RTL. `WifiApRx` has the command decoder, the front end, the sample buffer, and `ApProc` (acquisition, symbols, Viterbi, bytes, MAC rules). |
+| `aprxvit.py` | `ViterbiRt`: K=7 decoder, 64 ACS per clock, traceback runs beside the ACS. |
+| `aprx_sim.py` | 60 MS/s test streams. Carrier offset and clock offset come from one ppm error, as for a real transmitter. |
+| `aprxsweep.py` | AWGN sensitivity sweep of the model, all rates. |
+| `aprxlat.py` | Latency from the last OFDM sample to `rx_end`, measured on the Verilated RTL. |
+| `aprxair.py` | Air recordings through the model, beside `model.py`. |
+| `vaprx/` | Verilator harness: `build.py`, `main.cpp` (words, rx_end events, CCA edges, debug records), `run.py`. |
+| `test_aprx.py`, `test_aprxvit.py` | Tests. Without the slow mark they run the model and the pysim Viterbi (about 1.5 min). With it they run the Verilated RTL. |
+
+The PHY behaviour comes from IEEE Std 802.11-2024 clause 17 (OFDM PHY). Timing comes from clause 19.4.4 (ERP):
+aSIFSTime is 10 µs and aSignalExtension is 6 µs (Table 19-25). The MAC rules come from clause 10. Clause numbers are
+cited here; no text from the standard is copied.
+
+## What it does
+
+```
+60 MS/s window --> WifiFront(thr_port): NcoMix to Wi-Fi channel, DecimFir /3, lag-16 detector, min-of-blocks floor
+                      |  y (20 MS/s) -> 2048 x 32 sample buffer, rail bits per y sample, P_48 for energy detect
+                      v
+     candidate --> ApProc: coarse CFO (C64) -> derotated z fill + 32-lane three-level LTF correlation, chunk by
+                   chunk as samples arrive -> CORDIC magnitudes, argmax of xc[i] + xc[i+64] -> fine CFO over the
+                   LTF pair -> LTF FFTs (S, D) -> H, SNR, RSSI, |H|^2 weights -> acquisition gate -> L-SIG
+                   (BPSK 1/2, Viterbi, parity, rate, length) -> header words -> data symbols as their last
+                   sample arrives: fetch 64 -> FFT -> pilot phase (pilots first rotated by the predicted SFO
+                   slope) -> rotate + equalise (W = Y conj H) -> max-log demap -> soft RAM (2 banks) ->
+                   deinterleave ROM -> depuncture -> ViterbiRt -> descramble -> CRC-32 -> bytes (3 per word)
+                   + FC/addr1/addr2/QoS capture -> EOF word + rx_end strobe
+```
+
+- Rates: all eight legacy rates (6, 9, 12, 18, 24, 36, 48 and 54 Mbit/s). There is no phase-1 subset. ViterbiRt does
+  one trellis step per clock with concurrent traceback, so 54 Mbit/s needs 216 steps per symbol, about 432 clocks
+  with the feeder, against the 480-clock budget per symbol. The other rates cost only the demapper (QPSK, 16-QAM and
+  64-QAM per axis, thresholds scaled by |H18|^2) and the depuncture patterns. A subset would save almost nothing.
+- HT-mixed frames: L-SIG at 6 Mbit/s followed by a QBPSK symbol (format test on data symbol 1: imaginary energy
+  greater than twice the real energy) is reported as HT. The receiver sends the header words with HT set, sends no
+  bytes, and holds CCA until the end time that L-SIG gives.
+- Acquisition, as txsweep tuned it:
+  - The metric threshold is 25|C|^2 > P^2 << 2, which is |C|/P > 0.4.
+  - The power gate is 8P > 20·floor, against the floor of 1.5 × p10.
+  - There is no per-symbol pilot slope fit. Instead the slope is predicted from the CFO: carrier and symbol clock share
+    one reference (17.3.9.5, 17.3.9.6), so slope_s = e(7 + 5s) with e = round(−inc·sfo_k / 2^24) and
+    sfo_k = round(5 MHz / f_c × 2^24). The sign was checked: 54 Mbit/s, 1500 bytes, ±25 ppm gives 10 of 10 frames
+    with +sfo_k and 0 of 10 with 0 or −sfo_k.
+  - An acquisition gate drops a candidate whose LTF SNR is below 1 dB, before L-SIG. Without it, noise often passes
+    the L-SIG parity check and blinds the receiver for the length it claims.
+- LTF timing uses a three-level (−1/0/+1 per axis) copy of conj(LTF), so the correlation needs no multiplier. It
+  covers positions 32 to 319 in 9 chunks of 32 lanes, each chunk computed as soon as its samples are in the buffer.
+- The Viterbi decoder stops at the tail (16 + 8·LENGTH + 6 steps) and traces back from state 0. Window and chunk are
+  64. It is equivalent to amaranth_dsp `viterbi_golden(..., 64, 64)`; the fast numpy copy in the model is checked
+  against it.
+- Real time: each data symbol is processed when its last sample has arrived. Fetches wait sample by sample. The FFT's
+  strobe is its clock enable, so its flush clocks are kept out of a partly fed 64-sample frame. The first RTL bug on
+  the bench was a flush clock landing inside a waiting fetch.
+
+## Commands (opcode 0x41 by default)
+
+The command word is `[31:24] opcode, [23:20] field, [19:0] value`. The opcode is a constructor parameter
+(`WifiApRx(opcode=0x41)`); the CSI receiver's default is 0x40.
+
+| Field | Meaning | Reset |
+|---|---|---|
+| 0 | NCO increment [15:0] (held) | |
+| 1 | NCO increment [31:16]: the 32-bit value takes effect | channel 1 at LO 2429 MHz (fixed.inc_for(-17 MHz)) |
+| 2 | Power gate K [7:0] | 20 |
+| 3 | [0] enable (0 holds the receiver in reset); [3:1] metric shift | 1, 2 |
+| 4 | Acquisition gate: minimum LTF SNR, signed, 0.25 dB units | 4 (1 dB) |
+| 5 | SFO constant round(5 MHz / f_c × 2^24) | 34779 (channel 1) |
+| 6 | Energy detect: [7:0] mantissa, [13:8] exponent; busy while P_48 > m << e | 0 (off) |
+| 7 | Address bytes 0 (low) and 1 (held) | |
+| 8 | Address bytes 2 and 3 (held) | |
+| 9 | [19:18] slot, [16] valid, [15:0] bytes 4 and 5: the slot takes the held address | all invalid |
+| 10 | Status record now (it also comes every 2^20 y samples, 52 ms) | |
+| 11 | Candidate gate, SNR half: minimum LTF SNR, signed, 0.25 dB units; 0 = off | 0 (off) |
+| 12 | Candidate gate, CFO half: maximum \|CFO\| in 2.56 kHz units (128 x the 20 Hz CFO unit); 0 = off | 0 (off) |
+
+The candidate gate (fields 11/12; in the access point, ApMac's register field 15 sub 1/2 with resets 6 dB /
+125.44 kHz) sits after the acquisition gate and before L-SIG: a candidate whose LTF SNR is below
+the minimum, or whose |CFO| exceeds the maximum, is dropped like a weak one (busy for 400 samples, 20 us) instead of
+being decoded. Without it a narrowband burst (BLE, 802.15.4) that passed the acquisition gate could decode a
+plausible garbage L-SIG and blank the detector for the garbage LENGTH, up to 5.5 ms. The FCS is unknown at this
+point, so unlike the CSI receiver's record gate there is no "FCS ok always passes" exception: a real frame below the
+SNR minimum is lost.
+
+## Words (source 52 by default)
+
+The word is `[31:26] source, [25:24] kind, [23:0] payload`; the source tag is a constructor parameter
+(`WifiApRx(source=52)`). Every frame whose L-SIG passed produces:
+
+| # | Kind | Payload |
+|---|---|---|
+| 0 | 0 | Start timestamp: 3(t + i1 − 192) + base, in `now` units (60 MS/s) |
+| 1 | 1 | [23:20] RATE nibble, [19:8] LENGTH, [6] HT, [5] clip in the LTF or L-SIG window |
+| 2 | 1 | [23:8] CFO, signed, 20 Hz steps (`aprx_fixed.cfo_hz`); [7:0] LTF SNR, signed, 0.25 dB |
+| 3 | 1 | [23:16] gain tag (input `gain`); [15:0] log2 of the LTF power, 1/256 units |
+| … | 1 | PSDU bytes, three per word, first byte in [7:0], zero-padded at the end; none for HT |
+| n−1 | 1 | End timestamp: one sample past the last OFDM sample, from LENGTH |
+| n | 2 | EOF: [23] FCS ok, [22] to us, [21] ACK due, [20] group, [19] truncated, [18] HT, [17] clip in any fetched window, [16] buffer overflow, [15:14] address slot, [11:0] bytes sent |
+
+The status record is kind 3: 10 words, each `[23:21] index & 7, [20] bank (index >= 8), [15:0] counter`, in this
+order: frames, FCS ok, L-SIG failures, weak (acquisition gate), candidate drops, truncated, overflows, HT, then bank 1:
+snr_gated, cfo_gated (the candidate gate). Decoders that ignore bit 20 see the two new words as indices 0 and 1 again
+(`aprx_fixed.status_index`).
+
+Frames that fail before L-SIG produce no words. They are counted as weak or as L-SIG failures.
+
+## Strobe and CCA for the ACK engine
+
+- `rx_end` pulses for one clock with the EOF word. It carries:
+  - `rx_fcs_ok`, `rx_to_us`, `rx_ack_req` and `rx_group`;
+  - `rx_ra`, which is address 2 (the ACK's receiver address), byte 0 in [7:0];
+  - `rx_rate` (the nibble) and `rx_end_ts` (the end timestamp).
+- `rx_ack_req` is set when all of these hold: FCS ok, addressed to us (address 1 equals a valid slot), not group,
+  length ≥ 16, and the frame type wants an ACK. Management, data and PS-Poll want one. QoS data wants one only when
+  its ack policy is Normal Ack (clause 10). Control frames other than PS-Poll and all type-3 frames never get an ACK.
+- `cca` is energy detect OR "frame in progress". A frame is in progress from an accepted candidate until the
+  acquisition gate fails, the L-SIG fails, or the end sample from LENGTH has arrived. `cca_ed` is the energy-detect
+  part on its own.
+- Measured on a 24 Mbit/s frame and a 6 Mbit/s frame at 30 dB (`test_rtl_cca`):
+  - CCA rises 103 to 107 clocks (0.9 µs) after the frame's first sample.
+  - It falls 349 to 353 clocks (2.9 µs) after the last sample. That is the 48-sample energy window plus the
+    decimator.
+
+## Latency: last OFDM sample → rx_end
+
+Measured on the Verilated RTL with `aprxlat.py`, 30 dB, CFO 0. The driver feeds sample k at clock 5 + 2k. "Last
+sample" is the frame's final 60 MS/s sample, so the figures include the /3 decimator's delay. 120 clocks is 1 µs,
+which is 20 samples at 20 MS/s. The ACK is due 16 µs (1920 clocks) after the last sample.
+
+| Rate | 14 B | 28 B | 40 B | 200 B | 1500 B |
+|---|---|---|---|---|---|
+| 6 | 635 (5.3 µs) | 597 | 533 (4.4) | 549 | 629 (5.2) |
+| 9 | 646 | 625 | 545 | 524 | 631 |
+| 12 | 800 | 597 | 533 | 683 | 629 |
+| 18 | 943 (7.9) | 625 | 694 | 673 | 737 |
+| 24 | 932 | 810 | 715 | 779 | 629 |
+| 36 | 1171 (9.8, 1 symbol) | 1028 | 811 | 673 | 737 |
+| 48 | 1192 (9.9, 1 symbol) | 938 | 1134 (9.5, 2 symbols) | 747 | 811 |
+| 54 | 1171 (9.8, 1 symbol) | 917 | 1113 | 833 | 877 (7.3) |
+
+Clocks; µs in brackets for some entries. In samples at 20 MS/s, divide by 6: 89 to 199 samples.
+
+- Frames of three or more symbols take 4.4 to 7.3 µs. That is the last symbol's fetch, FFT, phase and rotate, the
+  Viterbi steps of that symbol, the final traceback of up to 127 steps, the CRC and the EOF word.
+- One- and two-symbol frames at 36 to 54 Mbit/s take up to 9.9 µs, because acquisition (correlation chunks, fine
+  CFO, two LTF FFTs, L-SIG) has not caught up with the air when the frame ends. An ACK or a 28-byte null-data frame at
+  54 Mbit/s is in this class.
+- The worst case, 9.9 µs, leaves 6.1 µs inside the 16 µs budget for the ACK transmit path (decision, arbitration,
+  interpolator, DAC, analog). On one AD9361 board the radio outside the FPGA design measured 1.45 µs, so the margin
+  is real but not huge.
+- The spec's ~3.4 µs estimate counted only the back end. Acquisition latency on short frames is the larger term. If
+  the ACK engine wants more margin, the options are: start L-SIG decoding before the correlation's last chunk, or
+  decide the ACK from the header bytes and cancel on a bad FCS (ApMac in `ap.py` arms from the receiver's end strobe).
+
+## Sensitivity (AWGN, model)
+
+`python -m amaranth_wifi.aprxsweep --frames 40`: 1000-byte frames, a random oscillator error in ±25 ppm per frame
+(CFO ±60 kHz plus the matching clock offset), the full 60 MS/s fixed-point chain, and the real floor window
+(16384 × 4). A frame passes when its PSDU and FCS are right. The figure is the SNR in 20 MHz at which 90 % of frames
+pass.
+
+AWGN, CFO swept as in txsweep, 40 frames per point, 1 dB steps, 90 % FCS-ok point by interpolation (`aprxsweep`, run
+on the bit-exact model):
+
+| rate (Mbit/s) | aprx_fixed | txsweep tuned | txsweep as-is (model.py) |
+|--------------:|-----------:|--------------:|-------------------------:|
+|  6 | 3.7 dB  |  3.7 |  7.5 |
+|  9 | 4.8     |  4.6 |  7.3 |
+| 12 | 6.5     |  6.8 |  8.0 |
+| 18 | 9.4     |  8.8 |  9.9 |
+| 24 | 11.7    | 11.3 | 12.1 |
+| 36 | 14.9    | 14.7 | 15.4 |
+| 48 | 18.7    | 18.7 | 19.4 |
+| 54 | 21.7    | 20.0 | 20.9 |
+
+From 6 to 48 Mbit/s the receiver is within 0.6 dB of txsweep's tuned float figures, which is about the sweep's
+resolution (1 dB steps, 40 frames). At 54 Mbit/s it is 1.7 dB worse. The likely cause is fixed-point quantisation
+of the 64-QAM soft values (fixed shift per modulation, 8-bit softs) plus the missing pilot-slope fit (not measured
+separately). 54M is not needed for
+management frames or ACKs. The as-shipped model.py acquisition is 2.5 to 4 dB worse at 6 to 12 Mbit/s, which is why
+the AP path uses the tuned detector.
+txsweep's frames have no clock offset and no 60 MS/s chain.
+
+## Air recordings
+
+Comparison on the first 0.5 s of an air recording (a consumer access point on Wi-Fi channel 1, gain 30). Only that
+segment was run: model.py takes minutes per second of air.
+
+| decoder                                   | L-SIG ok | FCS ok | other                                     |
+|-------------------------------------------|---------:|-------:|-------------------------------------------|
+| aprx_fixed (tuned: det_thr 0.4, pwr_k 1.5) |       28 |     22 | 6M 21 + 24M 1; 2 HT detected; 1020 candidates, 927 weak, 65 L-SIG fail |
+| model.py as shipped                       |       18 |     16 |                                           |
+| model.py tuned, all data rates            |       65 |     20 |                                           |
+
+So aprx_fixed decodes at least as many good frames as either model.py configuration (22 against 16 and 20). model.py
+tuned reports more L-SIG passes: its parity-only check lets more noise through (those extra passes fail FCS).
+
+`test_rtl_matches_model_on_air` runs the Verilated RTL over the first 0.3 s of a user-supplied recording
+(`AMARANTH_WIFI_AIR_DIR`, see `airrec.py`; on the recording above it gets the model's words exactly).
+
+## Resources (Yosys synth_xilinx, xc7, not Vivado)
+
+WifiApRx at the default floor window, with its own WifiFront:
+
+| | LUT (logic) | LUTRAM + SRL | FF | DSP48E1 | BRAM |
+|---|---|---|---|---|---|
+| WifiApRx total | 27.4k | 155 RAM32M/RAM64M + 516 SRL16E (about 1.1k LUT) | 18.6k | 61 | 5 RAMB36 + 9 RAMB18 (9.5 RAMB36) |
+| of which ViterbiRt | ~4.6k | | 1.2k | 0 | 1 RAMB36 |
+
+Treat LUT counts as ±30 %; the DSP and BRAM counts should hold.
+
+Next to a full design of 82.8k LUT, 240 DSP and 233 BRAM (of 203.8k, 840 and 445 on the XC7K325T), the sum is
+about 111k LUT (55 %), 301 DSP and 243 BRAM. That fits. The biggest parts are the CORDIC (6.6k cells, shared by
+correlation, pilots, rotation and phases), the decimator (5.8k cells, a duplicate of WifiCsi's) and the correlator
+lanes.
+
+The front end is not shared with WifiCsi; WifiApRx has its own WifiFront instance. `wififront.py` gained a
+`thr_port=False` option (settable metric shift, P_48 out for energy detect). The default WifiFront netlist is byte
+for byte unchanged; this was checked by comparing RTLIL without src attributes. Sharing would save one NcoMix +
+DecimFir (~6k LUT, some DSP) when both receivers sit on the same channel. `ap.py` shares one front end between this
+receiver and the DSSS receiver.
+
+## Tests
+
+- `pytest tests/test_aprx.py -m "not slow"` (about 1 min) covers:
+  - the model at all rates at ±25 ppm;
+  - HT detection and skipping;
+  - the depuncture patterns;
+  - the fast Viterbi against the golden one;
+  - the MAC rules (data, broadcast, bad FCS, QoS No-Ack);
+  - the word layout.
+- `test_aprxvit.py` (pysim, about 40 s) checks ViterbiRt against the model over 24 to 700 steps, with gappy input
+  and back-to-back runs.
+- `pytest tests/test_aprx.py -m slow` builds the Verilator model (about 2 min the first time, cached in
+  `<build root>/vaprx/`, see `_vtools.py`) and compares RTL words with model words:
+  - all rates at 30, 12 and 8 dB, ±20 to 25 ppm;
+  - HT frames plus a 1500-byte 54 Mbit/s frame;
+  - the address table through commands, checking the rx_end flags and rx_ra;
+  - CCA edges;
+  - 0.3 s of air (also marked `air`).
+
+## Not done / open
+
+- Not built in Vivado. Timing at 120 MHz is unknown. The likely long paths are the CORDIC input muxes, the 32-lane
+  correlator adders and the EOF MAC-rule logic.
+- The ACK engine is ApMac (`ap.py`), which consumes `rx_end` / `rx_ack_req` / `rx_ra` / `rx_end_ts`.
+- The detector runs on the CSI receiver's arithmetic; WifiCsi and WifiApRx each have their own WifiFront.
+- The output FIFO holds 512 words, about a 1500-byte frame. A caller that stalls longer than that truncates frames
+  (EOF bit 19). The design's word output must drain these words promptly.
+- One frame at a time. A candidate inside a frame being decoded is skipped (the model does the same, so the counts
+  agree). A frame that starts during the 400-sample hold after a weak candidate is lost. On the channel-1 recording 93 %
+  of candidates were weak, mostly narrowband BLE and Thread bursts and noise. Check this on hardware before tuning
+  K or acq_min.
+- Weak-signal behaviour on air with strong interferers: clipping is flagged (EOF bit 17, header bit 5) but not acted
+  on.
+- DSSS (1 and 2 Mbit/s) is a separate receiver (DSSS_NOTES.md); CCK payloads are not received.
+- HT is detected only; there is no HT-SIG decode. HE frames look like legacy frames with a failing data decode
+  (RL-SIG is not tested).
+- The sensitivity figures come from the model (bit-exact with the RTL). The RTL has seen AWGN down to 8 dB in the
+  word-match tests, not a full sweep.
