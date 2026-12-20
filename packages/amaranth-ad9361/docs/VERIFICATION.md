@@ -1,5 +1,7 @@
 # How amaranth-ad9361 was checked
 
+The CMOS interface first, then the LVDS interface (last sections).
+
 ## Specification
 
 The CMOS interface is implemented from the written specification in docs/SPEC.md, which ships with the package. The
@@ -41,4 +43,44 @@ docs/SPEC.md section 7.
 - Two-channel mode has been simulated and checked, but not yet run on hardware.
 - Non-default parameter values (docs/SPEC.md section 8) are covered by the unit tests only; the golden netlist and the
   hardware run use the defaults.
-- LVDS mode is not part of this package.
+- LVDS mode: see below.
+
+## LVDS interface
+
+The LVDS interface is implemented from the AD9361 documentation (UG-570) and an internal behavioural specification
+that fixes latencies, reset values, the frame-search timing, the checker rules and the primitive instantiation;
+docs/LVDS.md states the same behaviour. Checks:
+
+1. **Pin-level differential bench** (Vivado simulator, with the real ISERDESE2/OSERDESE2/IDELAYE2/ODELAYE2 models,
+   which are encrypted and cannot be redistributed, so the bench is not shipped): a behavioural AD9361 at 240 MHz
+   DATA_CLK with random per-lane skew, random tap loads, bit-boundary jumps, RX_FRAME glitches, single-bit corruption,
+   spells of 1R1T framing, DATA_CLK stops with and without a port reset, asynchronous resets and random control
+   writes; two netlists are compared cycle by cycle on every fabric output and on every transmit pin at eight samples
+   per bit. The block against an earlier netlist of the same behaviour that had run on hardware: 0 differences over
+   three seeds (5.8 million pin samples). The bench's self-test catches three seeded faults (one extra cycle of
+   receive latency, the search re-trying one clock early, the frame pattern one bit off).
+2. **Bounded equivalence of the core** against that earlier netlist's core, all inputs including arbitrary
+   deserialiser bytes, resets and controls: 30 and 40 steps with every register stepping once per step, and 24 steps
+   with both clock edges modelled exactly (Yosys `clk2fflogic`), with the frame-search start wait at 4 so that
+   alignment, slips, the checker and the counters fall inside the bound. All equivalent.
+3. **Structure**: the 52 primitive instances compared one by one (type, parameters, attributes, what drives each pin)
+   with that earlier netlist: no differences.
+4. **Cycle-level unit tests** of `LvdsCore` with Python models of the ISERDES parallel side (8-bit window, BITSLIP)
+   and of the chip's data-port loopback (`tests/test_lvds.py`, shipped): port lists and the primitive count of the
+   generated module, alignment from a bit offset, chain order and equal latency on both chains, rail flags, frame
+   errors and re-alignment, the loopback checker per chain, the mirror, the receive-PRBS relation, pin test mode,
+   the generator's period, and both values of `chain_a_channel` on receive, transmit and checker.
+5. **Bounded equivalence against the frozen 0.1.0 golden** (`tests/golden/lvds_core_0.1.0.v`, generated with
+   `sync_wait=4`): depth 12 by default, 30 with `-m slow` (about 2 minutes), plus a negative control that must fail.
+6. **Hardware**: on the board of the CMOS example, LVDS 2R2T at 60 MS/s with the default parameters: per-start tap
+   calibration (receive eye 14 to 15 taps, transmit FB_CLK taps 1 to 4 and data window 18 to 20 taps), loopback and
+   PRBS self-tests passing on both channels, both receive chains decoding live traffic.
+
+| check | where | needs |
+|---|---|---|
+| unit tests of `LvdsCore`, the generated modules and `Ad9361Lvds` | `tests/test_lvds.py` | Python, Amaranth |
+| bounded equivalence of `LvdsCore` against its 0.1.0 golden, plus a negative control | `tests/test_equiv_lvds.py`, `tests/equiv.sh` | Yosys |
+
+Not covered for LVDS: the primitives' behaviour itself (taken from UG471; checks 1 to 3 used Xilinx's simulation
+models), non-default parameter values beyond the unit tests (the golden and the hardware run use the defaults), and
+any mode other than 2R2T.

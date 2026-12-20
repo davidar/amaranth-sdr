@@ -25,11 +25,12 @@ packages live here, each installable on its own:
   host data and responses), each across its own clock-crossing FIFO, with the packet-multiple padding rule and
   any-length packets. Implemented from the written protocol spec in its docs; pin-level FX3 model bench and a bounded
   model check of the bus contract ship with it. Independent of the other packages.
-- **[amaranth-ad9361](packages/amaranth-ad9361)**: the FPGA side of the AD9361 data port in CMOS mode (dual port,
-  full duplex, DDR) for Xilinx 7-series, 1R1T and 2R2T at run time, deriving the radio sample clock from DATA_CLK,
-  with a pin guard that keeps the transmit pads high-impedance until enabled and checks them while running.
-  Implemented from the written spec in its docs; a bounded equivalence check against a frozen golden netlist ships
-  with it. Independent of the other packages.
+- **[amaranth-ad9361](packages/amaranth-ad9361)**: the FPGA side of the AD9361 data port for Xilinx 7-series, in
+  CMOS mode (dual port, full duplex, DDR; 1R1T and 2R2T at run time, deriving the radio sample clock from DATA_CLK,
+  with a pin guard that keeps the transmit pads high-impedance until enabled and checks them while running) and in
+  LVDS mode (2R2T on SERDES with per-lane delay taps, automatic frame search, and a loopback/PRBS checker for tap
+  calibration). Implemented from the written specs in its docs; bounded equivalence checks against frozen golden
+  netlists ship with it. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).

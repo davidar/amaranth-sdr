@@ -1,10 +1,15 @@
 # amaranth-ad9361
 
-The FPGA side of the Analog Devices AD9361 / AD9363 / AD9364 data port in **CMOS mode** (dual port, full duplex, DDR,
-12 bits), in [Amaranth HDL](https://amaranth-lang.org/), for Xilinx 7-series FPGAs. One-channel (1R1T) and
-two-channel (2R2T) operation switch at run time; the block derives the sample clock for the radio logic from
-DATA_CLK and includes a pin guard that keeps the transmit pads high-impedance until enabled and proves while running
-that the pads carry what the FPGA drives.
+The FPGA side of the Analog Devices AD9361 / AD9363 / AD9364 data port, in [Amaranth HDL](https://amaranth-lang.org/),
+for Xilinx 7-series FPGAs, in both of the chip's interface modes:
+
+- **CMOS mode** (dual port, full duplex, DDR, 12 bits): one-channel (1R1T) and two-channel (2R2T) operation switch
+  at run time; the block derives the sample clock for the radio logic from DATA_CLK and includes a pin guard that
+  keeps the transmit pads high-impedance until enabled and proves while running that the pads carry what the FPGA
+  drives.
+- **LVDS mode** (dual port, full duplex, DDR, 6 pairs, two channels): SERDES-based, with per-lane delay taps, an
+  automatic frame search, and a checker for the chip's loopback and test patterns so that the host can calibrate the
+  taps. See "LVDS variant" below.
 
 | Module | Block | What it does |
 |---|---|---|
@@ -12,11 +17,17 @@ that the pads carry what the FPGA drives.
 | | `CmosXilinx7` | The same with flat Verilog-style ports (`generate()` writes it) |
 | | `CmosCore` | Every register of the block in one clock domain, without primitives: the unit the equivalence checks cover |
 | | `FrameTrack` | The two-channel frame-tracking rule |
+| `amaranth_ad9361.lvds` | `Ad9361Lvds` | Component: receive pairs in, transmit pairs as `IOPort`s, receive and transmit sample streams in a `radio` domain it drives, status, checker, delay-tap and pin-guard interfaces |
+| | `LvdsXilinx7` | The same with flat Verilog-style ports (`generate()` writes it) |
+| | `LvdsCore` | Every register of the block, without primitives: the unit the equivalence check covers |
 
-Implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), which ships with the package, and
-verified by the benches, unit tests and bounded equivalence check listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
-Status: running on hardware in one-channel mode since December 2026 (see "Board example" below); two-channel mode is
-simulated and checked, not yet run on hardware. Version 0.1.0; install it from this repository (below).
+The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
+interface from the AD9361 documentation and an internal behavioural specification, summarised in
+[docs/LVDS.md](docs/LVDS.md); both ship with the package and are verified by the benches, unit tests and bounded
+equivalence checks listed in [docs/VERIFICATION.md](docs/VERIFICATION.md).
+Status: CMOS running on hardware in one-channel mode since December 2026 (see "Board example" below; two-channel mode
+is simulated and checked, not yet run on hardware); LVDS running on hardware in two-channel mode since December 2026
+("LVDS variant" below). Version 0.1.0; install it from this repository (below).
 
 ## Quick start
 
@@ -41,6 +52,7 @@ m.d.comb += adc.tx.payload.ch1_i.eq(0)           # the transmit sample is taken 
 
 ```sh
 python -m amaranth_ad9361.cmos ad9361_cmos.v --core ad9361_cmos_core.v
+python -m amaranth_ad9361.lvds ad9361_lvds.v --core ad9361_lvds_core.v
 ```
 
 Board-specific conventions are constructor parameters (docs/SPEC.md section 8): `index0_channel` (which AD9361
@@ -85,7 +97,61 @@ settings were:
 - the chip's data-port delay registers (0x006/0x007) at the values the board's driver uses, no FPGA-side delay;
 - pin locations and I/O standards from the board's own constraint file (not part of this package).
 
+## LVDS variant
+
+`amaranth_ad9361.lvds` drives the AD9361's LVDS data port in two-channel mode (2R2T): six receive pairs plus
+RX_FRAME and DATA_CLK in, six transmit pairs plus TX_FRAME and FB_CLK out, 8 DDR bits per lane per sample period (one
+12-bit complex sample of each channel per period, 240 MHz DATA_CLK for 60 MS/s). The behaviour, cycle by cycle, is in
+[docs/LVDS.md](docs/LVDS.md).
+
+```python
+from amaranth import ClockDomain, Module, Signal
+from amaranth.hdl import IOPort
+from amaranth_ad9361 import Ad9361Lvds
+
+m = Module()
+m.domains.sync = ClockDomain()                   # 100 MHz: delay reference PLL input and tap-load clock
+pads = [IOPort(w, name=n) for n, w in (("fb_clk_p", 1), ("fb_clk_n", 1), ("tx_frame_p", 1), ("tx_frame_n", 1),
+                                       ("tx_d_p", 6), ("tx_d_n", 6))]
+m.submodules.adc = adc = Ad9361Lvds(*pads)       # the rx_* pairs are input members
+acc = Signal(13)
+m.d.radio += acc.eq(adc.rx.payload.ch1_i + adc.rx.payload.ch2_i)   # both channels, same instant, every radio clock
+```
+
+What it provides:
+
+- **Clocks**: DATA_CLK through a BUFIO (serial side) and a BUFR / 4 (parallel side); a BUFG copy of the BUFR clock is
+  the `radio` domain, one clock per sample period. The parallel-to-radio hand-over is taken on the radio clock's
+  falling edge, so the BUFG's insertion delay does not cost hold margin. A PLL makes the 200 MHz delay reference from
+  a 100 MHz clock.
+- **Receive**: ISERDESE2 behind IDELAYE2 on every lane; a frame search that issues BITSLIP until RX_FRAME reads
+  `1111 0000` and keeps checking it; both channels out on the same radio clock with a fixed latency (one radio period
+  after the deserialiser), with per-channel rail flags against a programmable threshold and counters for frame errors,
+  alignment changes and slips.
+- **Transmit**: one sample stream for one channel (by default AD9361 channel 2), with the other channel parked at 0
+  or, for loopback tests, carrying the complement; fixed latency; FB_CLK forwarded through its own OSERDES and delay.
+- **Calibration support**: three tap groups (receive, transmit data/frame, FB_CLK), loadable at run time; a
+  24-bit generator and a checker that counts failures per channel, either in data-port loopback or against the chip's
+  receive PRBS test pattern. docs/LVDS.md section 10 gives the procedure.
+- **Pin guard**: the transmit pairs are high-impedance until enabled (combinationally, clock or not), a test mode
+  drives a chosen level on every lane, and both pad directions can be read back.
+- **Parameters** with the first board's values as defaults: `chain_a_channel` (which chip channel the chain-A ports
+  and the transmit input use, default 2), `taps` (power-up taps, default (8, 14, 1)), `iodelay_group`, and
+  `sync_wait` (frame-search start wait).
+
+On hardware: the block runs on the board of the CMOS example above, with the AD9361 in LVDS 2R2T at 60 MS/s (DATA_CLK
+240 MHz, the chip's maximum). The receive eye measured with the chip's PRBS was 14 to 15 taps of 78 ps (about 1.1 to
+1.2 ns of the 2.08 ns bit); the transmit calibration through the chip's data-port loopback found FB_CLK taps 1 to 4
+and a data window of 18 to 20 taps. The window position moved between cold starts, so the host calibrates at every
+start. Loopback and PRBS self-tests passed on both channels at the calibrated taps, and both receive chains decoded
+live over-the-air traffic at the same time.
+
+Not included in the LVDS variant: one-channel (1R1T) operation (the frame search never aligns to 1R1T framing; see
+docs/LVDS.md 5.5), transmitting two independent channels, polarity correction (set the chip's LVDS invert registers),
+and non-Xilinx primitives.
+
 ## Not included
 
-LVDS mode, SPI and chip initialisation (use ADI's no-OS driver or similar), IDELAY-based alignment, PRBS checkers,
-the AD9361's TDD/ENSM control pins, and non-Xilinx primitives. See docs/VERIFICATION.md for what has been checked.
+SPI and chip initialisation (use ADI's no-OS driver or similar), IDELAY-based alignment and PRBS checkers in CMOS
+mode, the AD9361's TDD/ENSM control pins, and non-Xilinx primitives. See docs/VERIFICATION.md for what has been
+checked.

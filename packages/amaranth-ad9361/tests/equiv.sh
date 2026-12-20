@@ -1,9 +1,10 @@
 #!/bin/sh
-# Bounded sequential equivalence of two CmosCore netlists with Yosys's SAT engine: a miter of GOLD and GATE with
-# shared inputs asserts equal outputs on every cycle, checked from the registers' initial values over DEPTH cycles
-# (default 40) for ALL input sequences; prints a counterexample otherwise. The core's only long-lived state is two
-# 32-bit counters; everything else is a pipeline a few cycles deep, so 40 cycles cover every behaviour short of
-# counter wrap-around. Plain temporal induction does not converge (unpaired internal state between implementations).
+# Bounded sequential equivalence of two netlists of a core (CmosCore or LvdsCore) with Yosys's SAT engine: a miter of
+# GOLD and GATE with shared inputs asserts equal outputs on every cycle, checked from the registers' initial values
+# over DEPTH cycles (default 40) for ALL input sequences; prints a counterexample otherwise. Every register steps once
+# per cycle whatever its clock and edge. The cores' only long-lived state is 32-bit counters; everything else is a
+# pipeline or a small state machine a few cycles deep, so the bound covers every behaviour short of counter
+# wrap-around. Plain temporal induction does not converge (unpaired internal state between implementations).
 # usage: [DEPTH=n] [WORK=dir] sh tests/equiv.sh GOLD.v GOLD_MODULE GATE.v GATE_MODULE
 set -e
 G=${1:?usage: equiv.sh GOLD.v GOLD_MODULE GATE.v GATE_MODULE}; GM=${2:?}; T=${3:?}; TM=${4:?}

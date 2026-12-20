@@ -11,3 +11,7 @@ First release.
   the flat index-0 ports carry) and `tx_1r1t_source` (the one-channel transmit sample).
 - The specification the block is implemented from, docs/SPEC.md.
 - Golden netlist of `CmosCore` 0.1.0 and a bounded equivalence check against it.
+- `Ad9361Lvds`, `LvdsXilinx7`, `LvdsCore` for the AD9361 LVDS dual-port full-duplex DDR interface in 2R2T: SERDES and
+  delay primitives, frame search, loopback/PRBS checker for tap calibration, pin guard; board conventions as
+  parameters (`chain_a_channel`, `taps`, `iodelay_group`, `sync_wait`); behaviour in docs/LVDS.md; golden netlist of
+  `LvdsCore` 0.1.0 and a bounded equivalence check against it.

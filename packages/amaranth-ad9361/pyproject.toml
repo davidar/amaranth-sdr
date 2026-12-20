@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amaranth-ad9361"
 version = "0.1.0"
-description = "Amaranth HDL data-port interface for the Analog Devices AD9361/AD9363/AD9364 transceivers (CMOS mode)"
+description = "Amaranth HDL data-port interface for the Analog Devices AD9361/AD9363/AD9364 transceivers (CMOS and LVDS modes)"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -15,7 +15,7 @@ requires-python = ">=3.11"
 dependencies = [
     "amaranth[builtin-yosys]>=0.5,<0.6",     # builtin-yosys: Verilog/RTLIL export without a system Yosys
 ]
-keywords = ["amaranth", "hdl", "fpga", "sdr", "ad9361", "ad9363", "ad9364", "transceiver", "xilinx"]
+keywords = ["amaranth", "hdl", "fpga", "sdr", "ad9361", "ad9363", "ad9364", "transceiver", "xilinx", "lvds"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
