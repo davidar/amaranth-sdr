@@ -38,5 +38,7 @@ First release, split out of a private SDR project.
   Cryptol specification; `Premix` is formally proved against it, arithmetic included.
 - `spec/Nco.md` (table in `spec/QuarterWave.cry`): the tunable oscillator as a literate Cryptol specification;
   `TunableDdc`'s oscillator is formally proved against it.
+- `spec/Halfband.md`: doubling the sample rate (the interpolating halfband filter) as a literate Cryptol
+  specification; `Halfband2` is formally proved against it at six sample widths.
 - `spec/LogEncode.md`: the 8-bit logarithmic level code as a literate Cryptol specification; `log_encode` is formally
   proved against it.

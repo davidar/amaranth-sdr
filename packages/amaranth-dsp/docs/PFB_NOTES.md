@@ -28,10 +28,9 @@ place it sits with one `Ddc` per channel.
 
 ## Pre-mixer (`premix.py`)
 
-This is stages 0-2 of `Ddc`, unchanged: the 12-bit 60-entry table, one registered sum of two products per rail
-(4 multipliers), and a 16-bit floor-truncated output. The gain from a 12-bit input to the 16-bit output is
-2047/256 = 7.996. Output sample n appears three clocks after input sample n, and the strobe pattern is kept.
-`premix_model` is bit-exact.
+What it computes is specified in [`spec/Premix.md`](../spec/Premix.md), and the gateware is formally proved against
+that. In the gateware it is stages 0-2 of `Ddc`, unchanged: 4 multipliers, output sample n three clocks after
+input sample n, the strobe pattern kept. `premix_model` is the same arithmetic in numpy.
 
 ## Polyphase filter bank (`pfb.py`)
 

@@ -11,7 +11,7 @@ import pytest
 
 from . import cryptol, sby
 from .proofs import (PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _premix, _nco, _blerx_budget,
-                     _blerx_link, BLE_LINK, FCS, LOGENC, NCO, PREMIX)
+                     _blerx_link, BLE_LINK, FCS, HALFBAND, LOGENC, NCO, PREMIX)
 
 pytestmark = pytest.mark.formal
 
@@ -60,9 +60,44 @@ def test_mutant_crc16(tmp_path):
     assert r.status == "FAIL", r.status
 
 
-def test_mutant_halfband_tap(tmp_path):
-    ils, d = _halfband(8)()
-    _mut("hb", ils, "halfband.sv", "halfband_chk", dict(d, T2=d["T2"] + 1), tmp_path=tmp_path)
+HALFBAND_MUTANTS = {
+    "weight": ("weights = [4972, -1131, 282, -27]", "weights = [4972, -1130, 282, -27]"),
+    "rounding": ("finish total = clamp (total >>$ 13)", "finish total = clamp ((total + 4096) >>$ 13)"),
+    "clamp": ("where most  = zext (~zero : [n - 1])", "where most  = zext (~zero : [n - 2])"),
+    "delay": ("i = s.i @ 3, q = s.q @ 3", "i = s.i @ 4, q = s.q @ 4"),
+    "phase": ("else if s.odd  then", "else if ~ s.odd then"),
+}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", HALFBAND_MUTANTS)
+def test_mutant_halfband(name, tmp_path):
+    """Halfband.md with one thing changed: Halfband2 must no longer match it."""
+    ils, d, v = _halfband(8, replace=HALFBAND_MUTANTS[name])()
+    r = sby.run("hb_" + name, ils, "halfband.sv", "halfband_chk", mode="bmc", engine="smtbmc boolector", depth=24,
+                defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+
+
+@needs_saw
+def test_shaped_circuit_is_checked_against_the_spec():
+    """halfband.sv's weighted_ref is written in the gateware's shape, not exported by SAW. It is still proved
+    equal to the specification's `weighted`: with the samples paired differently there, it is refused."""
+    with pytest.raises(RuntimeError, match="weighted_ref"):
+        _halfband(8, replace=("older = drop`{4} history", "older = reverse (drop`{4} history)"))()
+
+
+@needs_saw
+def test_halfband_spec_matches_the_filter_design():
+    """Halfband.md's weights against halfband_taps (the odd taps on one side of the centre), and its properties."""
+    from amaranth_dsp.interp import halfband_taps
+    taps = halfband_taps()
+    centre = len(taps) // 2
+    got = cryptol.evaluate(HALFBAND, [f"weights @ {k}" for k in range(4)])
+    assert [int(g, 16) - (int(g, 16) >> 15 << 16) for g in got] == taps[centre + 1::2]
+    assert taps[centre] == 8192 and not any(taps[centre + 2::2])            # the rest: pass-through, and zeros
+    out = cryptol.run(HALFBAND, [":prove constantStays", ":prove alternationAverages"])
+    assert sum(line.strip() == "Q.E.D." for line in out) == 2
 
 
 PREMIX_MUTANTS = {
@@ -107,6 +142,27 @@ def test_premix_spec_matches_the_python_model():
         got = cryptol.evaluate(PREMIX, [f"(a # b where (a, b) = mix {k * step % 60} ({i[k]}, {q[k]}))" for k in range(n)])
         assert [int(g, 16) for g in got] == [(int(a) % 65536) << 16 | int(b) % 65536 for a, b in zip(wi, wq)]
     assert any(line.strip() == "Q.E.D." for line in cryptol.run(PREMIX, [":prove fits"]))
+
+
+@needs_saw
+def test_split_proofs_cover_the_whole_step(tmp_path):
+    """premix.sv and halfband.sv claim the output in two steps, against pieces of the specification, and not
+    against `tick`'s output directly. That `tick`'s output is those pieces composed is proved here, by Cryptol."""
+    premix = (r":prove \(p : [6]) (x : In) -> (p < 60 ==> o.valid == x.valid /\ "
+              r"(o.i, o.q) == rotate (oscillator p) (x.i, x.q) where (_, o) = tick { phase = p } x)")
+    halfband = (r":prove \(s : State 16) (x : In 16) -> (x.request ==> o.valid /\ (if s.odd "
+                r"then (o.i, o.q) == (finish (weighted s.i), finish (weighted s.q)) "
+                r"else (o.i, o.q) == (s.i @ 3, s.q @ 3)) where (_, o) = tick s x)")
+    for spec, claim in ((PREMIX, premix), (HALFBAND, halfband)):
+        assert any(line.strip() == "Q.E.D." for line in cryptol.run(spec, [claim])), spec.name
+    # and the check is not vacuous: a wrong composition is refuted
+    with pytest.raises(RuntimeError, match="Counterexample"):
+        cryptol.run(PREMIX, [premix.replace("rotate (oscillator p) (x.i, x.q)", "rotate (oscillator p) (x.q, x.i)")])
+    # nor blind to the specification composing its pieces differently
+    cryptol._stage(HALFBAND, tmp_path, ("between history = finish (weighted history)",
+                                        "between history = finish (weighted history + 4096)"))
+    with pytest.raises(RuntimeError, match="Counterexample"):
+        cryptol.run(tmp_path / HALFBAND.name, [halfband])
 
 
 NCO_MUTANTS = {

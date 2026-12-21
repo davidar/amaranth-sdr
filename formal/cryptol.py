@@ -48,29 +48,46 @@ def _saw(script, cwd):
     return out
 
 
+class _List(int):
+    """The port width of a field [count][bits]: count * bits, remembering the shape."""
+    def __new__(cls, count, bits):
+        self = super().__new__(cls, count * bits)
+        self.shape = f"[{count}][{bits}]"
+        return self
+
+
 def _records(type_text):
-    """The record types in a printed Cryptol type, each as [(field, width)], in order of appearance."""
+    """The record types in a printed Cryptol type, each as [(field, width)], in order of appearance. width is
+    None for a Bit, n for [n], and a _List for [m][n] (one port of m * n bits, first element at the top)."""
     out = []
     for body in re.findall(r"\{([^{}]*)\}", type_text):
         fields = []
         for item in body.split(","):
-            m = re.fullmatch(r"\s*(\w+)\s*:\s*(Bit|\[(\d+)\])\s*", item)
+            m = re.fullmatch(r"\s*(\w+)\s*:\s*(Bit|\[(\d+)\](?:\[(\d+)\])?)\s*", item)
             if not m:
-                raise ValueError(f"only records of Bit and [n] fields can become ports; got '{item.strip()}'")
-            fields.append((m.group(1), None if m.group(2) == "Bit" else int(m.group(3))))
+                raise ValueError(f"only records of Bit, [n] and [m][n] fields can become ports; got '{item.strip()}'")
+            name, kind, n, inner = m.groups()
+            fields.append((name, None if kind == "Bit" else _List(int(n), int(inner)) if inner else int(n)))
         out.append(fields)
     return out
 
 
 def _unpack(fields, word):
     """Cryptol: the record with these fields, taken from the bit vector `word` (first field at the top)."""
+    def field(n, w):
+        if w is None:
+            return f"{n} = {word}_{n} ! 0"
+        return f"{n} = split {word}_{n} : {w.shape}" if isinstance(w, _List) else f"{n} = {word}_{n}"
     parts = " # ".join(f"({word}_{n} : [{w or 1}])" for n, w in fields)
-    rec = ", ".join(f"{n} = {word}_{n}" + ("" if w else " ! 0") for n, w in fields)
-    return f"{{ {rec} }}", f"{parts} = {word}"
+    return "{ " + ", ".join(field(n, w) for n, w in fields) + " }", f"{parts} = {word}"
 
 
 def _pack(fields, rec):
-    return " # ".join(f"{rec}.{n}" if w else f"[{rec}.{n}]" for n, w in fields)
+    def field(n, w):
+        if w is None:
+            return f"[{rec}.{n}]"
+        return f"join {rec}.{n}" if isinstance(w, _List) else f"{rec}.{n}"
+    return " # ".join(field(n, w) for n, w in fields)
 
 
 def _width(fields):
@@ -151,10 +168,18 @@ def check_circuit(spec_name, step, name, workdir, invariant=None):
     subprocess.run(["yosys", "-q", "-s", "back.ys"], cwd=workdir, env=sby.tool_env(), check=True, capture_output=True)
 
     def rec(fields, where):
-        return "{ " + ", ".join(f"{n} = {where}{n}" + ("" if w else " ! 0") for n, w in fields) + " }"
+        def field(n, w):
+            if w is None:
+                return f"{n} = {where}{n} ! 0"
+            return f"{n} = split {where}{n} : {w.shape}" if isinstance(w, _List) else f"{n} = {where}{n}"
+        return "{ " + ", ".join(field(n, w) for n, w in fields) + " }"
 
     def same(fields, where, value):
-        return [f"{where}{n} == " + (f"{value}.{n}" if w else f"[{value}.{n}]") for n, w in fields]
+        def packed(n, w):
+            if w is None:
+                return f"[{value}.{n}]"
+            return f"join {value}.{n}" if isinstance(w, _List) else f"{value}.{n}"
+        return [f"{where}{n} == {packed(n, w)}" for n, w in fields]
 
     claims = same(state, "(c x).__state__.s_", "s'") + same(outp, "(c x).__state__.o_", "o")
     if invariant:
@@ -189,13 +214,18 @@ def _stage(spec, workdir, replace):
     return f'enable_experimental;\nimport "{spec.name}";\n'
 
 
-def function_circuit(spec, expr, name, workdir, replace=None):
+def function_circuit(spec, expr, name, workdir, replace=None, body=None):
     """A Cryptol function of words, `expr : [a] -> [b] -> ... -> [n]`, as a combinational Verilog module `name`
     with inputs a0, a1, ... and output `out`. `expr` is any Cryptol expression of such a type in the scope of the
     specification, e.g. "crcByte" or "\\(v : [21]) -> logEncode (zext v)". Returns the path of the Verilog file.
 
     As for step_circuit, the module is proved equal to the expression (read back through Yosys and SAW's Yosys
-    import) before it is returned, and `replace` builds a mutant."""
+    import) before it is returned, and `replace` builds a mutant.
+
+    With `body` (Verilog statements over a0, a1, ... that assign `out`) the module is that text and not SAW's
+    export; it is proved equal to the expression in the same way. This is for a circuit a solver must match
+    against gateware of a particular shape: SAW normalises arithmetic as it exports (w * (a + b) becomes
+    w * a + w * b), and the proof of equality is what makes the shape free to choose."""
     workdir = Path(workdir)
     head = _stage(spec, workdir, replace)
     shape = re.sub(r"\s+", "", _saw(head + f"print (type {{{{ {expr} }}}});\n", workdir).split("\n", 1)[1])
@@ -205,16 +235,20 @@ def function_circuit(spec, expr, name, workdir, replace=None):
     ins = [int(w) for w in re.findall(r"\[(\d+)\]->", widths.group(1))]
     args = [f"a{k}" for k in range(len(ins))]
     lam = "\\" + " ".join(f"({a} : [{w}])" for a, w in zip(args, ins)) + f" -> ({expr}) " + " ".join(args)
-    _saw(head + f'write_verilog "f.v" {{{{ {lam} }}}};\n', workdir)
-    text = (workdir / "f.v").read_text()
-    ports = [f"var{k}_{a}" for k, a in enumerate(args)]
-    if not re.search(r"\bmodule f\(" + ", ".join(ports) + r", out\);", text):
-        raise RuntimeError(f"unexpected Verilog from SAW in {workdir / 'f.v'}")
-    v = [f"// {name}: {Path(spec).name}, {expr}. Generated by formal/cryptol.py.",
-         f"module {name} (" + ", ".join([f"input [{w - 1}:0] {a}" for a, w in zip(args, ins)]
-                                        + [f"output [{int(widths.group(2)) - 1}:0] out"]) + ");",
-         f"  {name}_f f (" + ", ".join(f".{p}({a})" for p, a in zip(ports, args)) + ", .out(out));",
-         "endmodule", "", re.sub(r"\bmodule f\(", f"module {name}_f(", text, count=1)]
+    header = f"module {name} (" + ", ".join([f"input [{w - 1}:0] {a}" for a, w in zip(args, ins)]
+                                             + [f"output [{int(widths.group(2)) - 1}:0] out"]) + ");"
+    if body is not None:
+        v = [f"// {name}: {Path(spec).name}, {expr}, in a chosen shape. Generated by formal/cryptol.py.",
+             header, body, "endmodule"]
+    else:
+        _saw(head + f'write_verilog "f.v" {{{{ {lam} }}}};\n', workdir)
+        text = (workdir / "f.v").read_text()
+        ports = [f"var{k}_{a}" for k, a in enumerate(args)]
+        if not re.search(r"\bmodule f\(" + ", ".join(ports) + r", out\);", text):
+            raise RuntimeError(f"unexpected Verilog from SAW in {workdir / 'f.v'}")
+        v = [f"// {name}: {Path(spec).name}, {expr}. Generated by formal/cryptol.py.", header,
+             f"  {name}_f f (" + ", ".join(f".{p}({a})" for p, a in zip(ports, args)) + ", .out(out));",
+             "endmodule", "", re.sub(r"\bmodule f\(", f"module {name}_f(", text, count=1)]
     out = workdir / f"{name}.sv"
     out.write_text("\n".join(v) + "\n")
 

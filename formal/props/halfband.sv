@@ -1,54 +1,54 @@
-// Halfband2(in_bits=B) (amaranth_dsp.interp): output against EXACT arithmetic, any stb pattern.
-// Reference: the history of taken input samples x[0] (newest) .. x[7], snapshotted with the phase at every
-// output request (stb) and carried 2 clocks to the matching stb_out. Claims at every stb_out:
-//   even phase: out == x[3] exactly (the delayed input);
-//   odd phase:  with S = sum_k tap_k * (x[a_k] + x[b_k]) computed in 48-bit arithmetic (exact) and E = S / 2^13
-//               the exact interpolated value, out == clamp(floor(E)) to B bits: i.e. when E is in range,
-//               0 <= E - out < 1 LSB (truncation, never rounding up, never wrapping), else out is the rail.
-// `define B, T1..T4 (taps for offsets 1,3,5,7)
+// Halfband2(in_bits=B) (amaranth_dsp.interp) against the specification packages/amaranth-dsp/spec/Halfband.md
+// (Cryptol), for any samples and any pattern of requests. Three reference circuits come from the specification
+// at sample width B (formal/cryptol.py): halfband_ref = `tick`, called once per clock with every request and
+// the input sample; weighted_ref = `weighted` (the exact weighted sum of eight samples); finish_ref = `finish`,
+// the rest of `between` (divide by 8192 rounding down, clamp to B bits).
+// Claims, every clock:
+//   - the block's phase and its sample registers x0 .. x7 are the specification's `odd` and history;
+//   - take (the block asking its source for a sample) == a request on the specification's even phase;
+//   - stb_out fires exactly 2 clocks after a request. After an even request i, q are the specification's
+//     answer (the delayed input sample). After an odd request, the block's sum register is `weighted` of the
+//     history it had, and i, q are `finish` of that sum: together `between` of the history, the
+//     specification's answer. That `tick` gives exactly that composition is proved by Cryptol in
+//     test_formal.py (test_split_proofs_cover_the_whole_step).
+// The odd answer is claimed in those two steps, and weighted_ref is written with one multiplier per weight as
+// the block is (and proved equal to `weighted`), because a solver cannot match the block's four multipliers
+// against SAW's export of the sum, which has one multiplier per sample.
+// `define B
 module halfband_chk (input clk);
   (* anyseq *) reg stb;
-  (* anyseq *) reg signed [`B-1:0] i_in, q_in;
-  wire take; wire signed [`B-1:0] i, q; wire stb_out;
-  hb dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .take(take), .stb(stb), .i(i), .q(q), .stb_out(stb_out));
-  reg signed [`B-1:0] xi [0:7], xq [0:7];
-  integer a;
-  initial for (a = 0; a < 8; a = a + 1) begin xi[a] = 0; xq[a] = 0; end
-  reg ph = 0;                                  // the reference's own phase: even (0) requests take a sample
-  always @(*) assert (take == (stb && !ph));
+  (* anyseq *) reg [`B-1:0] i_in, q_in;
+  wire take; wire [`B-1:0] i, q; wire stb_out;
+  wire [8*`B-1:0] h_i, h_q; wire h_phase; wire [`B+19:0] h_sum_i, h_sum_q;
+  hb dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .take(take), .stb(stb), .i(i), .q(q), .stb_out(stb_out),
+          .phase_o(h_phase), .sum_i_o(h_sum_i), .sum_q_o(h_sum_q),
+          .xi0_o(h_i[8*`B-1:7*`B]), .xi1_o(h_i[7*`B-1:6*`B]), .xi2_o(h_i[6*`B-1:5*`B]), .xi3_o(h_i[5*`B-1:4*`B]),
+          .xi4_o(h_i[4*`B-1:3*`B]), .xi5_o(h_i[3*`B-1:2*`B]), .xi6_o(h_i[2*`B-1:`B]), .xi7_o(h_i[`B-1:0]),
+          .xq0_o(h_q[8*`B-1:7*`B]), .xq1_o(h_q[7*`B-1:6*`B]), .xq2_o(h_q[6*`B-1:5*`B]), .xq3_o(h_q[5*`B-1:4*`B]),
+          .xq4_o(h_q[4*`B-1:3*`B]), .xq5_o(h_q[3*`B-1:2*`B]), .xq6_o(h_q[2*`B-1:`B]), .xq7_o(h_q[`B-1:0]));
+  wire [8*`B-1:0] s_i, s_q; wire s_odd, s_ok, r_v; wire [`B-1:0] r_i, r_q;
+  halfband_ref spec (.clk(clk), .i_request(stb), .i_i(i_in), .i_q(q_in), .s_i(s_i), .s_q(s_q), .s_odd(s_odd),
+                     .o_valid(r_v), .o_i(r_i), .o_q(r_q), .ok(s_ok));
+  // one clock after a request: which kind it was, the history the block had, the specification's answer
+  reg v1 = 0, odd1 = 0; reg [8*`B-1:0] hi1 = 0, hq1 = 0;
+  // two clocks after: the same, and the sum the block had formed
+  reg v2 = 0, odd2 = 0; reg [`B-1:0] d_i = 0, d_q = 0; reg [`B+19:0] sum_i2 = 0, sum_q2 = 0;
   always @(posedge clk) begin
-    if (stb) ph <= !ph;
-    if (take) begin
-      for (a = 7; a > 0; a = a - 1) begin xi[a] <= xi[a - 1]; xq[a] <= xq[a - 1]; end
-      xi[0] <= i_in; xq[0] <= q_in;
-    end
+    v1 <= stb; odd1 <= s_odd; hi1 <= h_i; hq1 <= h_q;
+    v2 <= v1; odd2 <= odd1; d_i <= r_i; d_q <= r_q; sum_i2 <= h_sum_i; sum_q2 <= h_sum_q;
   end
-  function signed [47:0] S(input signed [`B-1:0] x0, x1, x2, x3, x4, x5, x6, x7);
-    S = `T1 * ($signed({{48-`B{x4[`B-1]}}, x4}) + x3) + `T2 * ($signed({{48-`B{x5[`B-1]}}, x5}) + x2)
-      + `T3 * ($signed({{48-`B{x6[`B-1]}}, x6}) + x1) + `T4 * ($signed({{48-`B{x7[`B-1]}}, x7}) + x0);
-  endfunction
-  wire signed [47:0] si = S(xi[0], xi[1], xi[2], xi[3], xi[4], xi[5], xi[6], xi[7]);
-  wire signed [47:0] sq = S(xq[0], xq[1], xq[2], xq[3], xq[4], xq[5], xq[6], xq[7]);
-  // pipeline the reference result to the output clock
-  reg v1 = 0, v2 = 0, p1 = 0, p2 = 0;
-  reg signed [47:0] si1 = 0, sq1 = 0, si2 = 0, sq2 = 0;
-  reg signed [`B-1:0] ei1 = 0, eq1 = 0, ei2 = 0, eq2 = 0;
-  always @(posedge clk) begin
-    v1 <= stb; p1 <= ph; si1 <= si; sq1 <= sq; ei1 <= xi[3]; eq1 <= xq[3];
-    v2 <= v1; p2 <= p1; si2 <= si1; sq2 <= sq1; ei2 <= ei1; eq2 <= eq1;
-  end
-  localparam signed [47:0] HI = (48'sd1 <<< (`B - 1)) - 1, LO = -(48'sd1 <<< (`B - 1));
-  function signed [47:0] fl(input signed [47:0] s); fl = s >>> 13; endfunction
-  function signed [47:0] cl(input signed [47:0] e); cl = e > HI ? HI : (e < LO ? LO : e); endfunction
-  wire signed [47:0] wi = i, wq = q;
+  wire [`B+19:0] w_i, w_q; wire [`B-1:0] f_i, f_q;
+  weighted_ref wi (.a0(hi1), .out(w_i));
+  weighted_ref wq (.a0(hq1), .out(w_q));
+  finish_ref fi (.a0(sum_i2), .out(f_i));
+  finish_ref fq (.a0(sum_q2), .out(f_q));
   always @(*) begin
+    assert (h_phase == s_odd); assert (h_i == s_i); assert (h_q == s_q);
+    assert (take == (stb && !s_odd));
+    assert (v1 == r_v);
+    if (v1 && odd1) begin assert (h_sum_i == w_i); assert (h_sum_q == w_q); end
     assert (stb_out == v2);
-    if (stb_out && !p2) begin assert (i == ei2); assert (q == eq2); end
-    if (stb_out && p2) begin
-      assert (wi == cl(fl(si2)));
-      assert (wq == cl(fl(sq2)));
-      // the same claim spelled as the error bound against the exact value, when not clipped
-      if (fl(si2) <= HI && fl(si2) >= LO) assert (wi * 8192 <= si2 && si2 < (wi + 1) * 8192);
-    end
+    if (stb_out && !odd2) begin assert (i == d_i); assert (q == d_q); end
+    if (stb_out && odd2) begin assert (i == f_i); assert (q == f_q); end
   end
 endmodule

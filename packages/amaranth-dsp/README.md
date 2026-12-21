@@ -11,7 +11,7 @@ bit for bit.
 | `amaranth_dsp.ddc` | `Ddc` | One channel: exact whole-MHz oscillator, order-4 CIC, serial symmetric FIR |
 | `amaranth_dsp.tunable_ddc` | `TunableDdc` | One channel tuned at run time: 32-bit NCO (specified in [`spec/Nco.md`](spec/Nco.md), literate Cryptol, against which it is formally proved), order-5 CIC with a run-time ratio, compensating FIR; 16 output rates 7.5 MS/s to 250 kS/s |
 | `amaranth_dsp.premix` | `Premix` | Shifts the whole window by a whole number of MHz (the first stages of `Ddc`); specified in [`spec/Premix.md`](spec/Premix.md) (literate Cryptol), against which it is formally proved |
-| `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
+| `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 (specified in [`spec/Halfband.md`](spec/Halfband.md), literate Cryptol, against which `Halfband2` is formally proved) then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |
 | `amaranth_dsp.fft` | `Fft` | Streaming FFT, one sample in and one bin out per clock, n any product of 2, 3, 4 and 5 |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
@@ -111,9 +111,9 @@ that passband below -60 dB. `model()` is bit-exact. Yosys estimate: ~2,600 LUT +
 
 #### `Premix(shift_mhz=-1, in_bits=12)`
 
-In: `i_in`, `q_in` s`in_bits`, `stb_in`. Out: `i`, `q` s16, `stb`. Moves the spectrum by `shift_mhz`. Gain
-2047/256 (about 8) from a 12-bit input. Sample n comes out three clocks after it goes in; the strobe pattern
-is kept. `premix_model` is bit-exact.
+In: `i_in`, `q_in` s`in_bits`, `stb_in`. Out: `i`, `q` s16, `stb`. Moves the spectrum by `shift_mhz`; the
+arithmetic is specified in [`spec/Premix.md`](spec/Premix.md). Sample n comes out three clocks after it goes in;
+the strobe pattern is kept. `premix_model` is the same arithmetic in numpy.
 
 #### `Pfb(m, taps, oversample=2, in_width=16, out_width=16)`
 
@@ -156,8 +156,7 @@ in `docs/BANDPOWER_NOTES.md`.
 
 #### `log_encode(v)` / `log_encode_np(v)`
 
-v itself below 16, then `(e - 2) * 8 + m` (e the index of the leading one, m the next three bits): 8 bits for
-a 24-bit input, 0.376 dB per code for a power.
+The code defined in [`spec/LogEncode.md`](spec/LogEncode.md), as an Amaranth expression and as a Python function.
 
 ## Headline results
 

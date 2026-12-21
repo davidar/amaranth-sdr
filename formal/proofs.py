@@ -115,13 +115,33 @@ def _blerx_link(replace=None):
     return {"blerx": _blerx_cut()}, {}, (ref,)
 
 
-def _halfband(bits):
+HALFBAND = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Halfband.md"
+
+
+def _halfband(bits, replace=None):
     def b():
+        import tempfile
+        from . import cryptol
         from amaranth_dsp.interp import Halfband2
-        h = Halfband2(bits)
-        t = h.taps
-        c = len(t) // 2
-        return {"hb": sby.amaranth_il(h, "hb")}, dict(B=bits, T1=t[c + 1], T2=t[c + 3], T3=t[c + 5], T4=t[c + 7])
+        work = Path(tempfile.mkdtemp(prefix="halfband-prep-"))
+        cryptol._stage(HALFBAND, work / "spec", replace)
+        spec = work / "spec" / HALFBAND.name               # the specification, or the mutant of it
+        # `weighted` in the shape of the gateware, one multiplier per weight; proved equal to the specification's
+        w = [int(x, 16) - (int(x, 16) >> 15 << 16) for x in cryptol.evaluate(spec, [f"weights @ {k}" for k in range(4)])]
+        body = "\n".join(
+            [f"  wire signed [{bits - 1}:0] x{k} = a0[{(8 - k) * bits - 1}:{(7 - k) * bits}];" for k in range(8)]
+            + [f"  wire signed [{bits + 19}:0] p{k} = {w[k]} * (x{3 - k} + x{4 + k});" for k in range(4)]
+            + ["  assign out = p0 + p1 + p2 + p3;"])
+        refs = (cryptol.step_circuit(spec, f"tick`{{{bits}}}", "halfband_ref", work / "tick"),
+                cryptol.function_circuit(spec, f"\\(h : [{8 * bits}]) -> weighted`{{{bits}}} (split h)",
+                                         "weighted_ref", work / "weighted", body=body),
+                cryptol.function_circuit(spec, f"finish`{{{bits}}}",
+                                         "finish_ref", work / "finish"))
+        obs = ["phase", "sum_i", "sum_q"] + [f"x{r}{k}" for r in "iq" for k in range(8)]
+        il = sby.yosys_prep(sby.amaranth_il(Halfband2(bits), "hb"), "hb",
+                            f"expose {' '.join('w:' + o for o in obs)}\ncd hb\n"
+                            + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", work / "dut")
+        return {"hb": il}, dict(B=bits), refs
     return b
 
 
@@ -213,8 +233,10 @@ PROOFS += [Proof(f"logenc_w{w}", _logenc(w), "logenc.sv", "logenc_chk", mode="bm
                  depth=1, cheap=True, needs=("saw",),
                  note=f"log_encode({w}-bit) == logEncode of spec/LogEncode.md for all inputs")
            for w in (8, 16, 21, 24)]
-PROOFS += [Proof(f"halfband_b{b}", _halfband(b), "halfband.sv", "halfband_chk", cheap=b in (16,),
-                 note=f"Halfband2({b}): == floor/clamp of the exact 48-bit sum (error in [0, 1) LSB), any stb")
+PROOFS += [Proof(f"halfband_b{b}", _halfband(b), "halfband.sv", "halfband_chk", mode="prove", engine="smtbmc boolector",
+                 depth=4, cheap=b in (16,), needs=("saw",),
+                 note=f"Halfband2({b}): every output == the answer of spec/Halfband.md (delayed input, or the exact "
+                      "weighted sum floored and clamped), any stb")
            for b in (4, 8, 12, 16, 20, 24)]
 PROOFS.append(Proof("blerx_link", _blerx_link, "blerx_link.sv", "blerx_link", mode="prove", engine="smtbmc z3",
                     depth=4, cheap=True, needs=("saw",),

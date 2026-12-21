@@ -1,9 +1,7 @@
 """Logarithmic RSSI encoding, shared by the receivers and their numpy models.
 
-A linear 16-bit RSSI reads zero for anything weaker than about -48 dBFS, which on hardware was most
-frames with a good CRC. Instead the receivers report v for v < 16 and (e - 2) * 8 + m above, where e is
-the index of the leading one of v and m the three bits below it: 8 steps per octave, continuous at 16,
-at most 8 bits for a 24-bit input. For a power estimate one step is 0.376 dB, for a magnitude 0.753 dB.
+The code and the reason for it are in spec/LogEncode.md (literate Cryptol); `log_encode` is formally proved to
+compute it (formal/, proofs logenc_w*), and `log_encode_np` is tested against it.
 """
 from amaranth import *
 

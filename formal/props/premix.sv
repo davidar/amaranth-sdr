@@ -7,7 +7,8 @@
 //   - one clock after a sample (v0), the block holds that sample and the specification's oscillator value for
 //     that sample's phase;
 //   - stb fires exactly 3 clocks after stb_in, and i, q are then the specification's `rotate` of what the block
-//     held, i.e. `mix` of that sample with its phase (mix phase x = rotate (oscillator phase) x by definition).
+//     held, i.e. `mix` of that sample with its phase. That the specification's `tick` gives exactly that
+//     composition is proved by Cryptol in test_formal.py (test_split_proofs_cover_the_whole_step).
 // The claim is made in these two steps, table then arithmetic, because a solver cannot match the block's
 // multipliers against the specification's when the operands reach them through differently built table
 // lookups; given the same operands it can.

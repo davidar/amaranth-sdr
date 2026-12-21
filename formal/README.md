@@ -3,12 +3,12 @@
 SymbiYosys model checks of DSP, BLE and 802.15.4 blocks against their exact models. Each proof builds the block with
 Amaranth, converts it to RTLIL, and checks it against a SystemVerilog property module in `props/` (`sby.py` writes
 the `.sby` file). Needs `sby`, `yosys` (with `yosys-abc`) and `z3` on PATH (`HDL_BIN=dir` puts a tool prefix first);
-The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`,
+The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`, `halfband_*`,
 `logenc_*`, `crc16_byte`) need `saw` ([SAW](https://github.com/GaloisInc/saw-script), whose release bundles
 Cryptol); tests that need a missing tool are skipped, or fail if `FORMAL_REQUIRE_TOOLS` is set, as it is in CI.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (39 tests, ~4 min; 9 without saw)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (46 tests, ~5 min; 7 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -33,22 +33,24 @@ running beside them.
 | fft30_anysof102 / 103 | `Fft(30)` same | any sof | abc bmc3 | 9 s / 25 min | FAIL (102) / bounded 110 (103) |
 | pfb12_ctrl, pfb30_ctrl | `Pfb` frame engine: output stb/sof == trigger model | strobes never adjacent | abc pdr | 0.6 / 2.5 s | PROVED |
 | pfb12/30_ctrl_exact | same, plus "stb stays up" | strobe exactly every 2nd clock | abc pdr | 0.9 / 3.6 s | PROVED |
-| halfband_b4 .. b24 | `interp.Halfband2(B)`: output == floor/clamp of the exact 48-bit tap sum (error in [0, 1) LSB); passthrough phase exact | any strobe pattern, all inputs | abc pdr | 1.4-4 s | PROVED |
+| halfband_b4 .. b24 | `interp.Halfband2(B)`: every output == the answer of the Cryptol specification `packages/amaranth-dsp/spec/Halfband.md` (the delayed input, or the exact weighted sum of eight samples, floored and clamped) | any samples, any request pattern | smtbmc boolector | 0.5-2.3 s | PROVED |
 
 Mutants that must FAIL (`test_formal.py`): Pfb latency +1, Fft latency -1, the log code specification with two
-mantissa bits, the FCS specification with another generator, halfband tap T2+1, the BLE specification with one thing
+mantissa bits, the FCS specification with another generator, the Halfband specification with one thing changed (a weight, the rounding, the clamp, the delay, the phase), the BLE specification with one thing
 changed (CRC polynomial, whitening tap, length rule, bit order), the Premix specification with one thing changed
 (two table entries, the conjugate, the scaling, the table wrap) or stepped at 59 instead of 1, the NCO specification with one thing
 changed (a table entry, the backwards table index, a sign, a swap, the first angle), BleRx budget 26 clocks.
 
 ## Specifications in Cryptol
 
-Five proofs take their reference from a specification instead of stating it in the property file:
+Every proof of what a block computes takes its reference from a specification instead of stating it in the
+property file:
 
 | proof | specification | what is taken from it |
 |---|---|---|
 | blerx_link | `packages/amaranth-ble/spec/Link.md` | the receiver's per-clock step `tick` and its invariant `valid` |
 | crc16_byte | `packages/amaranth-ieee802154/spec/Fcs.md` | `crcByte` |
+| halfband_b* | `packages/amaranth-dsp/spec/Halfband.md` | the per-clock step `tick`, and the two halves of `between`: `weighted` and `finish` |
 | logenc_w* | `packages/amaranth-dsp/spec/LogEncode.md` | `logEncode` |
 | nco_table | `packages/amaranth-dsp/spec/Nco.md` (table in `QuarterWave.cry`) | the per-clock step `tick` |
 | premix | `packages/amaranth-dsp/spec/Premix.md` | the per-clock step `tick`, its invariant `inTable`, and the two halves of `mix`: `oscillator` and `rotate` |
@@ -68,7 +70,16 @@ function, on the reference's registers starting at zero.
 framing, which was checked on air; `crc16`; `log_encode_np`), runs the specifications' own properties, checks
 mutants of each that must fail, and that the read-back check notices a tampered circuit.
 
-The other proofs still state their reference in the property file, written by hand from the Python model.
+Two proofs, `premix` and `halfband_b*`, claim the output in two steps (a table lookup or a sum, then the arithmetic
+on it), because no solver matched the gateware's multipliers against the specification's in one step. Two things
+keep that honest. Cryptol proves that the specification's `tick` is exactly those two pieces composed
+(`test_split_proofs_cover_the_whole_step`). And where the reference circuit is written in the gateware's shape
+instead of being exported by SAW (`weighted_ref`: SAW turns w * (a + b) into w * a + w * b), it is proved equal to
+the specification's function by the same read-back check, which refuses a circuit that differs
+(`test_shaped_circuit_is_checked_against_the_spec`).
+
+The remaining property files (`fft_ctrl`, `pfb_ctrl`, `blerx_budget`) state timing contracts, not what a block
+computes, and stay in SystemVerilog.
 
 ## Not proved
 
