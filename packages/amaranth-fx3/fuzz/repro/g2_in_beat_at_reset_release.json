@@ -1,0 +1,28 @@
+{
+ "target": "gpif",
+ "signature": "",
+ "note": "G2: with the FIFO clock 8x slower than IFCLK, an IN beat offered in the first FIFO clocks after the common reset release is accepted (tready high) and its first word lost",
+ "finding": [
+  "in_data: rx packet 0 word 0: got 01001001 expected 0001000c"
+ ],
+ "trace": {
+  "fhalf": 40000,
+  "seed": 1,
+  "flags": 4,
+  "knobs": {},
+  "ops": [
+   [
+    "inpkt",
+    0,
+    0,
+    [
+     65548,
+     16781313,
+     16781314
+    ]
+   ]
+  ]
+ },
+ "fixed": "G2 fixed: Unpacker runs in the fx domain",
+ "signature_before_fix": "in_data"
+}

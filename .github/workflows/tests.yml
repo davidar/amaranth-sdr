@@ -39,3 +39,5 @@ jobs:
       - name: amaranth-wifi fast tests
         working-directory: packages/amaranth-wifi
         run: python -m pytest -q -m "not slow and not air"
+      - name: cross-package tests
+        run: python -m pytest -q tests

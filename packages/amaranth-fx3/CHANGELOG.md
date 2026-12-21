@@ -9,3 +9,6 @@ First release.
 - Parameters for the FX3 buffer size, the USB packet size (pad rule), the length-field position, buffer framing,
   thread addresses and clock-crossing FIFO depths; defaults match the logic as it ran on hardware.
 - Pin-level FX3 model and acceptance bench (Icarus), bounded model check of the bus contract (SymbiYosys).
+- Throughput bench (`bench/sim-rate.sh`: IN-thread rate against the FX3 model's USB drain, per DMA buffer count),
+  structural clock-domain-crossing lint and reset-domain check (`tests/formal/test_cdc.py`, Yosys), and a
+  coverage-guided fuzzer with a C++ FX3 model (`fuzz/`, Verilator).
