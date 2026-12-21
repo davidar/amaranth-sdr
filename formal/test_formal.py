@@ -7,6 +7,8 @@ must FAIL, so a vacuous harness cannot pass silently.
 The expensive ones (fft30_ctrl ~15 min, halfband widths other than 16, the off-grid sof bounds) run
 with `python -m formal.proofs NAME`; README.md has their times.
 """
+from pathlib import Path
+
 import pytest
 
 from . import cryptol, sby
@@ -77,6 +79,13 @@ def test_mutant_halfband(name, tmp_path):
     r = sby.run("hb_" + name, ils, "halfband.sv", "halfband_chk", mode="bmc", engine="smtbmc boolector", depth=24,
                 defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
     assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+
+
+@needs_saw
+def test_cryptol_introduction_is_true():
+    """CRYPTOL.md's examples are properties; Cryptol proves all of them."""
+    out = cryptol.run(Path(__file__).with_name("CRYPTOL.md"), [":prove"])
+    assert sum(line.strip() == "Q.E.D." for line in out) == 18 and not any("Counterexample" in line for line in out)
 
 
 @needs_saw

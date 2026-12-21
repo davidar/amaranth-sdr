@@ -6,7 +6,7 @@ described in [Premix.md](Premix.md), where the shift is not limited to whole MHz
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Nco.md` loads them. The oscillator inside the gateware block
 `amaranth_dsp.tunable_ddc.TunableDdc` is formally proved to produce exactly these numbers (`formal/`, proof
-`nco_table`).
+`nco_table`). The notation is summarised in [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 
 ```cryptol
 module Nco where

@@ -8,7 +8,7 @@ floating-point number with a 5-bit exponent and a 3-bit mantissa.
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 definition, and `cryptol LogEncode.md` loads them (try `logEncode 1000`). The gateware version,
 `amaranth_dsp.logenc.log_encode`, is formally proved to compute it for every input (`formal/`, proofs
-`logenc_w*`).
+`logenc_w*`). The notation is summarised in [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 
 ```cryptol
 module LogEncode where

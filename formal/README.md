@@ -8,7 +8,7 @@ The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`, 
 Cryptol); tests that need a missing tool are skipped, or fail if `FORMAL_REQUIRE_TOOLS` is set, as it is in CI.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (46 tests, ~5 min; 7 without saw)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (47 tests, ~5 min; 7 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -56,7 +56,8 @@ property file:
 | premix | `packages/amaranth-dsp/spec/Premix.md` | the per-clock step `tick`, its invariant `inTable`, and the two halves of `mix`: `oscillator` and `rotate` |
 
 Each specification is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: a document to read, which
-also runs (`cryptol Link.md`) and states properties of its own that Cryptol proves or tests. The property file only
+also runs (`cryptol Link.md`) and states properties of its own that Cryptol proves or tests.
+[CRYPTOL.md](CRYPTOL.md) is a short introduction to the language, as far as the specifications use it. The property file only
 connects a reference circuit to the gateware, states that the outputs agree, and, for `blerx_link`, carries the
 induction lemmas (which register of the gateware is which variable of the specification).
 

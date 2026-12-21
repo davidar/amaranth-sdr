@@ -6,7 +6,8 @@ from it once the access address has been found. After the Bluetooth Core Specifi
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Link.md` loads them (try `transmit 37 0x555555 [0x40, 0x00]`). The gateware receiver
-`BleRx` is formally proved to follow `tick` below for every input (`formal/`, proof `blerx_link`).
+`BleRx` is formally proved to follow `tick` below for every input (`formal/`, proof `blerx_link`). The notation
+is summarised in [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 
 ```cryptol
 module Link where

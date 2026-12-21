@@ -5,7 +5,8 @@ channelisers, which need the channels they extract to sit on a particular freque
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Premix.md` loads them. The gateware block `amaranth_dsp.premix.Premix` is formally
-proved to produce exactly these numbers for every input (`formal/`, proof `premix`).
+proved to produce exactly these numbers for every input (`formal/`, proof `premix`). The notation is summarised
+in [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 
 ```cryptol
 module Premix where

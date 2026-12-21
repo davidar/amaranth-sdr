@@ -5,7 +5,8 @@ brings the modulators' output up to the DAC rate.
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Halfband.md` loads them. The gateware block `amaranth_dsp.interp.Halfband2` is
-formally proved to produce exactly these numbers for every input (`formal/`, proofs `halfband_b*`).
+formally proved to produce exactly these numbers for every input (`formal/`, proofs `halfband_b*`). The notation
+is summarised in [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 
 ```cryptol
 module Halfband where
