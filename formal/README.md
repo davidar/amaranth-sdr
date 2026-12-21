@@ -97,4 +97,20 @@ computes, and stay in SystemVerilog.
   possible, but the tests compare against float models; an integer reference has to be written first.
 - **bandpower**: has an exact integer model in its tests; a good PDR candidate, not done.
 
+## Specifications still to write
+
+Blocks that compute something and have neither a specification nor a proof yet, in the order planned:
+
+1. **BLE transmit and channel selection.** `Link.md` already defines `transmit`; `BleTx` is not proved against it,
+   and channel selection #2 (`Csa2`) has no specification.
+2. **802.15.4 framing.** Extend `Fcs.md` to the whole frame (preamble, SFD, PHR, PSDU), and prove the receiver's
+   framing after sync and the control properties listed above (sof/eof pairing, length bound).
+3. **Wi-Fi coding chain** (amaranth-wifi): scrambler, convolutional code, interleaver, DSSS spreading, with the
+   Annex I vectors of 802.11 as tests in the specification. Nothing in amaranth-wifi is proved today.
+4. **DSP blocks without a proof:** CORDIC, the CIC paths and bandpower (both under "Not proved" above), and
+   `NcoMix`, which shares `Nco.md`'s oscillator.
+
+Not planned as Cryptol specifications: bus and timing contracts (amaranth-fx3, amaranth-ad9361, the clock budgets,
+MAC timing), which are SystemVerilog properties, and the float and statistical models, which stay in numpy.
+
 amaranth-fx3 has its own formal checks (bus contract, CDC lint) under `packages/amaranth-fx3/tests/formal`.
