@@ -145,23 +145,21 @@ def _crc16(replace=None):
     return {"c16": rtlil.convert(c, name="c16", ports=[c.crc, c.data, c.nxt])}, {}, (ref,)
 
 
-def _nco(mut=False):
+NCO = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Nco.md"
+
+
+def _nco(replace=None):
     import tempfile
+    from . import cryptol
     from amaranth_dsp import tunable_ddc as T
     il = sby.amaranth_il(T.TunableDdc(), "tddc")
     obs = ["sin1", "cos1", "v1", "acc", "inc_r", "quad0", "v0"]
     work = Path(tempfile.mkdtemp(prefix="nco-prep-"))
-    il = sby.yosys_prep(il, "tddc", "memory -nomap\nmemory_map\nopt -fast\n" + f"expose {' '.join('w:' + o for o in obs)}\ncd tddc\n"
+    il = sby.yosys_prep(il, "tddc", "memory -nomap\nmemory_map\nopt -fast\n"
+                        + f"expose {' '.join('w:' + o for o in obs)}\ncd tddc\n"
                         + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", work)
-    # the model's quarter table (nco_mix indexes it at a and 1023 - a and selects by quadrant in nco.sv)
-    t = list(T.quarter_table())
-    if mut:
-        t[234] += 1
-    lines = ["module ncotab (input [9:0] a, output reg [15:0] t);", "  always @(*) case (a)"]
-    lines += [f"    10'd{k}: t = 16'd{v};" for k, v in enumerate(t)]
-    lines += ["    default: t = 0;", "  endcase", "endmodule"]
-    (work / "ncotab.sv").write_text("\n".join(lines) + "\n")
-    return {"tddc": il}, {}, (work / "ncotab.sv",)
+    ref = cryptol.step_circuit(NCO, "tick", "nco_ref", work / "ref", replace=replace)
+    return {"tddc": il}, {}, (ref,)
 
 
 PREMIX = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Premix.md"
@@ -222,13 +220,9 @@ PROOFS.append(Proof("blerx_link", _blerx_link, "blerx_link.sv", "blerx_link", mo
                     depth=4, cheap=True, needs=("saw",),
                     note="BleRx after sync (front end cut): dewhitening, bytes, length, CRC-24 check == the Cryptol "
                          "specification packages/amaranth-ble/spec/Link.md"))
-PROOFS.append(Proof("nco_table", _nco, "nco.sv", "nco_chk", mode="bmc", engine="abc bmc3", depth=12, cheap=True,
-                    pre="proc -norom",
-                    note="bounded (z3 k-induction did not finish in 25 min): TunableDdc NCO == nco_mix, any stb and increment"))
-PROOFS.append(Proof("nco_table_prove", _nco, "nco.sv", "nco_chk", mode="prove", engine="smtbmc bitwuzla", depth=12,
-                    pre="proc -norom",
-                    note="PROVED by k-induction with bitwuzla (62 s idle, 195 s on a busy machine, 20 Dec 2026; z3 did not finish in 25 min): "
-                         "TunableDdc NCO == nco_mix, any stb and increment, unbounded"))
+PROOFS.append(Proof("nco_table", _nco, "nco.sv", "nco_chk", mode="prove", engine="smtbmc yices", depth=4, cheap=True,
+                    pre="proc -norom", needs=("saw",),
+                    note="TunableDdc's oscillator == oscillator of spec/Nco.md for every sample, any stb and increment"))
 PROOFS.append(Proof("premix", _premix, "premix.sv", "premix_chk", mode="prove", engine="smtbmc yices", depth=4,
                     cheap=True, needs=("saw",),
                     note="Premix(-1): every output sample == mix of spec/Premix.md (table, products, floor), any stb"))

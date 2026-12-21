@@ -9,7 +9,7 @@ bit for bit.
 | Module | Block | What it does |
 |---|---|---|
 | `amaranth_dsp.ddc` | `Ddc` | One channel: exact whole-MHz oscillator, order-4 CIC, serial symmetric FIR |
-| `amaranth_dsp.tunable_ddc` | `TunableDdc` | One channel tuned at run time: 32-bit NCO, order-5 CIC with a run-time ratio, compensating FIR; 16 output rates 7.5 MS/s to 250 kS/s |
+| `amaranth_dsp.tunable_ddc` | `TunableDdc` | One channel tuned at run time: 32-bit NCO (specified in [`spec/Nco.md`](spec/Nco.md), literate Cryptol, against which it is formally proved), order-5 CIC with a run-time ratio, compensating FIR; 16 output rates 7.5 MS/s to 250 kS/s |
 | `amaranth_dsp.premix` | `Premix` | Shifts the whole window by a whole number of MHz (the first stages of `Ddc`); specified in [`spec/Premix.md`](spec/Premix.md) (literate Cryptol), against which it is formally proved |
 | `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |

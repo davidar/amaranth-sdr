@@ -76,10 +76,10 @@ python -m pytest -q tests                                                # cross
 The tests run in Amaranth's Python simulator; no FPGA tools are needed. CI runs the fast set on Python 3.12
 and 3.13.
 
-With SymbiYosys, Yosys and z3 (bitwuzla for one proof) on PATH, `formal/` holds model checks over the DSP, BLE and
+With SymbiYosys, Yosys and z3 on PATH, `formal/` holds model checks over the DSP, BLE and
 802.15.4 blocks. Some are against specifications written as literate Cryptol documents (`packages/*/spec/*.md`) and
 also need SAW; they are skipped without it. `python -m pytest -m formal formal -q` runs the cheap proofs and their
-failing mutants (34 tests, about 3.5 minutes), `python -m formal.proofs` lists them all
+failing mutants (39 tests, about 4 minutes), `python -m formal.proofs` lists them all
 ([formal/README.md](formal/README.md)). amaranth-fx3 also has a throughput bench (`bench/sim-rate.sh`, Icarus) and a
 coverage-guided fuzzer (`fuzz/`, Verilator).
 

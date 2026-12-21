@@ -3,12 +3,12 @@
 SymbiYosys model checks of DSP, BLE and 802.15.4 blocks against their exact models. Each proof builds the block with
 Amaranth, converts it to RTLIL, and checks it against a SystemVerilog property module in `props/` (`sby.py` writes
 the `.sby` file). Needs `sby`, `yosys` (with `yosys-abc`) and `z3` on PATH (`HDL_BIN=dir` puts a tool prefix first);
-`nco_table_prove` also needs `bitwuzla`, and the proofs against Cryptol specifications (`blerx_link`, `premix`,
+The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`,
 `logenc_*`, `crc16_byte`) need `saw` ([SAW](https://github.com/GaloisInc/saw-script), whose release bundles
-Cryptol); tests that need a missing tool are skipped.
+Cryptol); tests that need a missing tool are skipped, or fail if `FORMAL_REQUIRE_TOOLS` is set, as it is in CI.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (34 tests, ~3.5 min; 11 without saw)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (39 tests, ~4 min; 9 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -25,8 +25,7 @@ running beside them.
 | logenc_w8/16/21/24 | `amaranth_dsp.logenc.log_encode` == `logEncode` of the Cryptol specification `packages/amaranth-dsp/spec/LogEncode.md` | combinational, all inputs | smtbmc z3 | 0.4 s each | PROVED |
 | crc16_byte | `amaranth_ieee802154.rx.crc16_byte` (flattened XOR map) == `crcByte` of the Cryptol specification `packages/amaranth-ieee802154/spec/Fcs.md` | all states x all bytes | smtbmc z3 | 1.2 s | PROVED |
 | premix | `Premix(-1)`: every output sample == `mix` of the Cryptol specification `packages/amaranth-dsp/spec/Premix.md` (table, both products, sums, floor to 16 bits), 3 clocks after its input | any samples, any strobe pattern | smtbmc yices | 0.4 s | PROVED |
-| nco_table | `TunableDdc` NCO: accumulator, quarter-table RAM, quadrant fold == `nco_mix` | any strobe, any increment | abc bmc3 | 34 s | bounded 12 |
-| nco_table_prove | same, unbounded | | smtbmc bitwuzla (k-induction, depth 12) | 63 s | PROVED |
+| nco_table | `TunableDdc`'s oscillator (phase accumulator, quarter-wave table RAM, choice by quarter): the cosine and sine of every sample == `oscillator` of the Cryptol specification `packages/amaranth-dsp/spec/Nco.md` | any strobe pattern, any increment | smtbmc yices | 4 s | PROVED |
 | blerx_link | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24 == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`), whose invariant `valid` holds | any bits, any timing | smtbmc z3, k=4 | 0.7 s | PROVED |
 | blerx_budget27 | `BleRx` schedule: strobes >= 27 clocks apart never hit a running CORDIC, never restart the correlator, never overwrite the sample before the correlator's tag capture | any input | abc pdr | 2.8 s | PROVED (26 clocks: FAIL, the budget is exactly 27) |
 | fft12_ctrl, fft30_ctrl | `Fft(N)` stb/sof pipeline == a delay-line model | any stb pattern, on-grid sof | abc pdr | 25 s / 15 min | PROVED |
@@ -39,18 +38,19 @@ running beside them.
 Mutants that must FAIL (`test_formal.py`): Pfb latency +1, Fft latency -1, the log code specification with two
 mantissa bits, the FCS specification with another generator, halfband tap T2+1, the BLE specification with one thing
 changed (CRC polynomial, whitening tap, length rule, bit order), the Premix specification with one thing changed
-(two table entries, the conjugate, the scaling, the table wrap) or stepped at 59 instead of 1, one NCO table entry
-+1, BleRx budget 26 clocks.
+(two table entries, the conjugate, the scaling, the table wrap) or stepped at 59 instead of 1, the NCO specification with one thing
+changed (a table entry, the backwards table index, a sign, a swap, the first angle), BleRx budget 26 clocks.
 
 ## Specifications in Cryptol
 
-Four proofs take their reference from a specification instead of stating it in the property file:
+Five proofs take their reference from a specification instead of stating it in the property file:
 
 | proof | specification | what is taken from it |
 |---|---|---|
 | blerx_link | `packages/amaranth-ble/spec/Link.md` | the receiver's per-clock step `tick` and its invariant `valid` |
 | crc16_byte | `packages/amaranth-ieee802154/spec/Fcs.md` | `crcByte` |
 | logenc_w* | `packages/amaranth-dsp/spec/LogEncode.md` | `logEncode` |
+| nco_table | `packages/amaranth-dsp/spec/Nco.md` (table in `QuarterWave.cry`) | the per-clock step `tick` |
 | premix | `packages/amaranth-dsp/spec/Premix.md` | the per-clock step `tick`, its invariant `inTable`, and the two halves of `mix`: `oscillator` and `rotate` |
 
 Each specification is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: a document to read, which

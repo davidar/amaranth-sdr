@@ -4,14 +4,14 @@ must FAIL, so a vacuous harness cannot pass silently.
 
     python -m pytest -m formal formal -q        # from the repository root, with the packages installed
 
-The expensive ones (fft30_ctrl ~15 min, halfband widths other than 16, nco_table_prove, the off-grid sof bounds) run
+The expensive ones (fft30_ctrl ~15 min, halfband widths other than 16, the off-grid sof bounds) run
 with `python -m formal.proofs NAME`; README.md has their times.
 """
 import pytest
 
 from . import cryptol, sby
 from .proofs import (PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _premix, _nco, _blerx_budget,
-                     _blerx_link, BLE_LINK, FCS, LOGENC, PREMIX)
+                     _blerx_link, BLE_LINK, FCS, LOGENC, NCO, PREMIX)
 
 pytestmark = pytest.mark.formal
 
@@ -109,12 +109,41 @@ def test_premix_spec_matches_the_python_model():
     assert any(line.strip() == "Q.E.D." for line in cryptol.run(PREMIX, [":prove fits"]))
 
 
-def test_mutant_nco_table(tmp_path):
-    ils, d, v = _nco(mut=True)
-    r = sby.run("nco_mut", ils, "nco.sv", "nco_chk", mode="bmc", engine="abc bmc3", depth=8, defines=d, verilog=v,
-                pre_script="proc -norom",
-                workdir=tmp_path / "nco", timeout=600)
-    assert r.status == "FAIL", r.status
+NCO_MUTANTS = {
+    "table_entry": ("zext (quarterWave @ position)", "zext (quarterWave @ position) + (if position == 234 then 1 else 0)"),
+    "table_backwards": ("quarterWave @ (1023 - position)", "quarterWave @ (1022 - position)"),
+    "quarter_sign": ("then (-rising,   falling)", "then ( rising,   falling)"),
+    "quarter_swap": ("else                      ( rising,  -falling)", "else                      (-falling,  rising)"),
+    "first_angle": ("where (c, v) = oscillator s.angle", "where (c, v) = oscillator (s.angle + x.inc)"),
+}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", NCO_MUTANTS)
+def test_mutant_nco(name, tmp_path):
+    """Nco.md with one thing changed: TunableDdc's oscillator must no longer match it."""
+    ils, d, v = _nco(replace=NCO_MUTANTS[name])
+    r = sby.run("nco_" + name, ils, "nco.sv", "nco_chk", mode="bmc", engine="smtbmc yices", depth=10, defines=d,
+                verilog=v, pre_script="proc -norom", workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+
+
+@needs_saw
+def test_nco_spec_matches_the_python_model():
+    """QuarterWave.cry against quarter_table, Nco.md's oscillator against nco_table, and its own properties."""
+    import random
+    from amaranth_dsp.nco import nco_table
+    from amaranth_dsp.tunable_ddc import quarter_table
+    word, = cryptol.evaluate(NCO, ["join quarterWave"])                       # 1024 entries of 16 bits, as one number
+    assert [int(word, 16) >> 16 * (1023 - k) & 0xFFFF for k in range(1024)] == quarter_table()
+    rng = random.Random(6)
+    angles = [0, 0xFFFFF, 0x100000, 0x3FFFFFFF, 0x40000000, 0x80000000, 0xC0000000, 0xFFFFFFFF]
+    angles += [rng.getrandbits(32) for _ in range(120)]
+    got = cryptol.evaluate(NCO, [f"(c # s where (c, s) = oscillator {a})" for a in angles])
+    cos, sin = nco_table(angles)
+    assert [int(g, 16) for g in got] == [(int(c) % 2**17) << 17 | int(s) % 2**17 for c, s in zip(cos, sin)]
+    out = cryptol.run(NCO, [":prove quarterTurn", ":prove onTheCircle"])
+    assert sum(line.strip() == "Q.E.D." for line in out) == 2
 
 
 def test_blerx_budget_is_tight(tmp_path):

@@ -36,5 +36,7 @@ First release, split out of a private SDR project.
 - numpy models for every block, bit-exact with the gateware.
 - `spec/Premix.md`: shifting a signal in frequency (the oscillator table and the complex multiply) as a literate
   Cryptol specification; `Premix` is formally proved against it, arithmetic included.
+- `spec/Nco.md` (table in `spec/QuarterWave.cry`): the tunable oscillator as a literate Cryptol specification;
+  `TunableDdc`'s oscillator is formally proved against it.
 - `spec/LogEncode.md`: the 8-bit logarithmic level code as a literate Cryptol specification; `log_encode` is formally
   proved against it.

@@ -1,9 +1,13 @@
-// TunableDdc's NCO (amaranth_dsp.tunable_ddc): 32-bit phase accumulator + quarter-wave table (one RAMB18,
-// two read ports, quadrant folding) against the model nco_mix: phase p = acc >> 20 of the sample's own
-// accumulator value (0 for the first sample); sin/cos = nco_mix's quadrant select of quarter_table()[a] and
-// quarter_table()[1023 - a] (ncotab is generated from quarter_table(); the hardware reads its RAM at ~a).
-// Claim: for any constant increment and any strobe pattern, the signed sin/cos that the mixer multiplies by
-// (stage-1 registers sin1/cos1, exposed) are the model's for every sample, in order.
+// TunableDdc's oscillator (amaranth_dsp.tunable_ddc) against the specification packages/amaranth-dsp/spec/Nco.md
+// (Cryptol), for any constant increment and any strobe pattern. The reference `nco_ref` is the specification's
+// `tick`, called once per clock (formal/cryptol.py) with every input strobe and the increment.
+// Claim: the signed cosine and sine that the mixer multiplies by (stage-1 registers cos1/sin1, exposed) are the
+// specification's `oscillator` of each sample's angle, for every sample, in order: the 32-bit angle, the
+// quarter-wave table (which the gateware keeps in a block RAM and reads at an address and its complement) and
+// the choice of sign and table direction by quarter.
+// The specification's result is one clock after the strobe and the block's is two, so it is carried one clock.
+// Lemmas for the induction: the block's phase accumulator is the specification's angle, its increment register
+// is the increment, and the quarter it remembers is the top two bits of the angle the last sample had.
 module nco_chk (input clk);
   (* anyseq *) reg stb_in; (* anyseq *) reg [11:0] i_in, q_in;
   (* anyconst *) reg [31:0] inc;
@@ -16,34 +20,19 @@ module nco_chk (input clk);
   reg t0 = 1;
   always @(posedge clk) t0 <= 0;
   always @(*) if (t0) assume (!stb_in);       // the increment register loads in the first clock
-  reg [31:0] gacc = 0; reg [11:0] p0 = 0, p1 = 0;
+  wire [31:0] s_angle; wire r_v, s_ok; wire [16:0] r_cos, r_sin;
+  nco_ref spec (.clk(clk), .i_valid(stb_in), .i_inc(inc), .s_angle(s_angle),
+                .o_valid(r_v), .o_cos(r_cos), .o_sin(r_sin), .ok(s_ok));
+  reg [1:0] quarter = 0; reg d_v = 0; reg [16:0] d_cos = 0, d_sin = 0;
   always @(posedge clk) begin
-    if (stb_in) begin gacc <= gacc + inc; p0 <= gacc[31:20]; end
-    p1 <= p0;
+    if (stb_in) quarter <= s_angle[31:30];
+    d_v <= r_v; d_cos <= r_cos; d_sin <= r_sin;
   end
-  // zero: keeps yosys from folding the p1 register into the golden ROM's read port (memory_dff), whose
-  // private address register would then be free state in the induction step
-  (* anyconst *) reg [9:0] zero;
-  always @(*) assume (zero == 0);
-  wire [9:0] ga = p1[9:0] ^ zero, gna = (10'd1023 - p1[9:0]) ^ zero;
-  wire [15:0] ta, tn;
-  ncotab tab_a (.a(ga), .t(ta));
-  ncotab tab_n (.a(gna), .t(tn));
-  wire signed [16:0] sa = {1'b0, ta}, sn = {1'b0, tn};
-  reg signed [16:0] gs, gc;
-  always @(*) case (p1[11:10])
-    2'd0: begin gs = sa;  gc = sn;  end
-    2'd1: begin gs = sn;  gc = -sa; end
-    2'd2: begin gs = -sa; gc = -sn; end
-    default: begin gs = -sn; gc = sa; end
-  endcase
-  // induction lemmas: the accumulator and its increment register track the reference
-  always @(*) if (!t0) begin
-    assert (h_inc == inc); assert (h_acc == gacc);
-    if (v0) assert (h_quad0 == p0[11:10]);
-  end
-  always @(*) if (v1) begin
-    assert (sin1 == gs);
-    assert (cos1 == gc);
+  always @(*) begin
+    if (!t0) begin assert (h_inc == inc); assert (h_acc == s_angle); end
+    assert (v0 == r_v);
+    if (v0) assert (h_quad0 == quarter);
+    assert (v1 == d_v);
+    if (v1) begin assert (cos1 == d_cos); assert (sin1 == d_sin); end
   end
 endmodule
