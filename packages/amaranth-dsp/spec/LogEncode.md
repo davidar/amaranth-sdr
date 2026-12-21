@@ -1,28 +1,21 @@
 # Logarithmic level code
 
-The receivers in this repository report how strong a signal was (its RSSI, or the power in a frequency band) as
-one byte. This file defines what that byte means.
+The 8-bit code in which the receivers report signal level (RSSI, band power). A linear 16-bit level read zero
+for anything weaker than about -48 dBFS, which on hardware was most frames that arrived intact. This code is
+logarithmic instead, eight steps per octave over a 24-bit level, and needs no multiplier or table: in effect a
+floating-point number with a 5-bit exponent and a 3-bit mantissa.
 
-Signal levels span a huge range: a nearby transmitter can be a million times stronger than a distant one that is
-still perfectly readable. Reported linearly in a few bits, every weak signal reads as zero, which is what an
-earlier version did, for most frames that arrived intact. People who work with radio therefore use a logarithmic
-scale (decibels). The code below is a cheap integer approximation of one: it needs no multiplier and no table,
-it keeps eight steps for every doubling of the level, and it covers 24 bits of level in one byte. It is the same
-idea as a floating-point number with a 5-bit exponent and a 3-bit mantissa.
-
-This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional
-language, close to Haskell, whose types are bit widths (`[24]` is a 24-bit word). The code blocks are the
-definition and they run: `cryptol LogEncode.md`, then for example `logEncode 1000`. The FPGA version,
-`amaranth_dsp.logenc.log_encode`, is formally proved to give exactly this for every input (`formal/`, proofs
+This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
+definition, and `cryptol LogEncode.md` loads them (try `logEncode 1000`). The gateware version,
+`amaranth_dsp.logenc.log_encode`, is formally proved to compute it for every input (`formal/`, proofs
 `logenc_w*`).
 
 ```cryptol
 module LogEncode where
 ```
 
-Levels below 16 are their own code, so small values lose nothing. Above that, find the position of the highest
-set bit, call it `leading` (4 for the level 16, 23 for the largest level). The code is `(leading - 2) * 8`, plus
-the three bits just below that highest bit. At level 16 this gives 16, so the two rules join without a jump.
+Levels below 16 encode as themselves. Above that, with `leading` the index of the highest set bit (4 to 23), the
+code is `(leading - 2) * 8` plus the three bits below that bit. The two rules meet at 16.
 
 ```cryptol
 logEncode : [24] -> [8]
@@ -31,11 +24,9 @@ logEncode v = if v < 16 then drop v else (leading - 2) * 8 + drop below
         below   = (v >> (leading - 3)) && 7                      // the three bits under the leading one
 ```
 
-One step of the code is a factor of 2^(1/8) in level. If the level is a power, that is 0.376 dB per step; if it
-is an amplitude, 0.753 dB.
+One step is a factor of 2^(1/8) in level: 0.376 dB if the level is a power, 0.753 dB if it is an amplitude.
 
-Two things one would hope are true of such a code, stated as properties. `:prove` has Cryptol prove each for
-every possible input: a stronger signal never gets a smaller code, and the code never exceeds 175.
+The code is monotonic and never exceeds 175; `:prove` shows both for all inputs.
 
 ```cryptol
 property monotonic (a : [24]) (b : [24]) = a <= b ==> logEncode a <= logEncode b

@@ -1,41 +1,32 @@
-# Shifting a signal in frequency
+# Frequency shift by a whole number of MHz
 
-A software-defined radio digitises a wide slice of spectrum at once, here 60 MHz of it, and then picks out the
-narrow channels it cares about with arithmetic. The first step of picking out a channel is to slide the whole
-slice up or down in frequency so that the wanted channel lands somewhere convenient. This file specifies that
-step as this repository does it.
+Shifts a 60 MS/s complex sample stream in frequency by a whole number of MHz. This is the first stage of the
+channelisers, which need the channels they extract to sit on a particular frequency grid.
 
-It is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional language,
-close to Haskell, whose types are bit widths (`[12]` is a 12-bit word). The code blocks are the specification
-and they run (`cryptol Premix.md`). The FPGA block `amaranth_dsp.premix.Premix` is formally proved to produce
-exactly these numbers for every input (`formal/`, proof `premix`).
+This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
+specification, and `cryptol Premix.md` loads them. The gateware block `amaranth_dsp.premix.Premix` is formally
+proved to produce exactly these numbers for every input (`formal/`, proof `premix`).
 
 ```cryptol
 module Premix where
 ```
 
-## Samples are complex numbers
+## Mixing
 
-The radio chip delivers 60 million samples a second, and each sample is a pair of 12-bit signed integers called
-I and Q. Think of the pair as one complex number, I + jQ. A pure tone at frequency f shows up as a point going
-round a circle f times a second: anticlockwise for frequencies above the centre of the slice, clockwise for
-those below. A real signal is a sum of many such rotating points.
+A sample is a complex number I + jQ, with I and Q 12-bit signed integers. In this representation a component at
+frequency f is a phasor rotating f times a second, and multiplying the stream by a phasor that rotates at -f
+moves every component down by f. That multiplication is called mixing, and the source of the rotating phasor an
+oscillator. With c + js the oscillator's value for a sample, the product is
 
-Seen that way, shifting everything by some frequency is easy to state: multiply every sample by a point that is
-itself going round the unit circle at the shift frequency. Rotations add, so every tone in the signal ends up
-turning that much faster or slower. The radio name for this multiplication is *mixing*, and the thing producing
-the rotating point is an *oscillator*.
+```text
+(I + jQ)(c - js) = (Ic + Qs) + j(Qc - Is)
+```
 
-## An oscillator that is a lookup table
+## Oscillator
 
-Computing cosines at 60 million a second would be expensive, and here it is unnecessary. The shifts wanted are
-whole numbers of MHz, and the sample rate is 60 MS/s, so a 1 MHz rotation comes back to exactly where it started
-every 60 samples. Sixty values of cosine and sixty of sine are the whole oscillator, with no rounding error that
-builds up over time.
-
-The values are cos and sin of 2 pi n / 60, scaled by 2047 (the largest 12-bit signed value) and rounded.
-Cryptol has no trigonometry, so the numbers are written out; a test compares them with the Python that designed
-them (`amaranth_dsp.ddc.osc_table`).
+At 60 MS/s an oscillator at a whole number of MHz repeats every 60 samples, so it is a 60-entry table, exact for
+all time: cos and sin of 2 pi n / 60, scaled by 2047 and rounded. Cryptol has no trigonometric functions, so the
+values are listed; a test compares them with the Python that generates them (`amaranth_dsp.ddc.osc_table`).
 
 ```cryptol
 oscCos : [60][12]
@@ -57,8 +48,8 @@ oscSin =
   , -1773, -1656, -1521, -1370, -1203, -1023,  -833,  -633,  -426,  -214 ]
 ```
 
-To rotate at k MHz instead of 1 MHz, step through the same table k entries at a time, wrapping at 60. The only
-state the oscillator has is where in the table it is.
+A shift of k MHz steps through the table k entries per sample, modulo 60. The table index is the oscillator's
+only state.
 
 ```cryptol
 type Phase = [6]
@@ -68,16 +59,11 @@ advance phase step = if next >= 60 then drop (next - 60) else drop next
   where next = zext phase + zext step : [7]
 ```
 
-## The multiplication
+## Arithmetic
 
-With c + js the oscillator's point for this sample, the output is (I + jQ)(c - js), which multiplied out is
-(Ic + Qs) + j(Qc - Is). Using c - js, the mirror image of the oscillator's point, means the signal is shifted
-*down* by the oscillator's frequency.
-
-Everything is integers. Two 12-bit numbers multiply to 24 bits and the sum of two such products needs 25. The
-result is then divided by 256, rounding towards minus infinity (an arithmetic shift right, `>>$`), and 16 bits
-are kept. Since the table's amplitude is 2047, about 2^11, a sample comes out about 2^11 / 2^8 = 8 times its
-input value: the block turns 12-bit samples into 16-bit ones.
+A product of two 12-bit values has 24 bits and the sum of two products 25. The sum is shifted right by 8
+(arithmetic shift, so rounding towards minus infinity) and its low 16 bits are kept. The table's amplitude of
+2047 makes the gain 2047/256, about 8: a 12-bit input fills the 16-bit output.
 
 ```cryptol
 type Sample = ([12], [12])                  // (I, Q), signed
@@ -99,9 +85,8 @@ mix : Phase -> Sample -> ([16], [16])
 mix phase x = rotate (oscillator phase) x
 ```
 
-Keeping 16 bits of a 17-bit number could lose the sign. It does not, because the largest a sum can be is about
-2048 * 2047 * sqrt 2: cosine and sine are never both large. As a property, which `:prove` shows for every table
-entry and every sample (signed comparisons are `<$`, `>=$`):
+Keeping 16 of the remaining 17 bits loses nothing, because cos and sin are never both large: the sum is at most
+about 2048 * 2047 * sqrt 2 in magnitude. Proved for every table entry and every sample:
 
 ```cryptol
 property fits (phase : Phase) (i : [12]) (q : [12]) = phase < 60 ==> ok re /\ ok im
@@ -109,12 +94,10 @@ property fits (phase : Phase) (i : [12]) (q : [12]) = phase < 60 ==> ok re /\ ok
         ok x = (x >>$ 8) <$ 32768 /\ (x >>$ 8) >=$ -32768
 ```
 
-## One tick of the clock
+## Per clock
 
-Samples arrive at 60 million a second but the FPGA's clock runs faster, so in some clock ticks there is a sample
-(`valid`) and in others there is not. Each sample is mixed with the oscillator's current point, and the
-oscillator then moves on by `step` table entries. `step` is how far down the signal is shifted, in MHz, 0 to 59.
-Shifting up by 1 MHz is the same thing as shifting down by 59, since the table wraps.
+Samples arrive with a `valid` strobe, not on every clock. A valid sample is mixed with the current table entry,
+and the index then advances by `step`: the downward shift in MHz, 0 to 59. An upward shift of 1 MHz is step 59.
 
 ```cryptol
 type In  = { valid : Bit, step : [6], i : [12], q : [12] }
@@ -126,7 +109,7 @@ tick s x = ( { phase = if x.valid then advance s.phase x.step else s.phase }
   where (i', q') = mix s.phase (x.i, x.q)
 ```
 
-The oscillator never points outside its table:
+Invariant: the index stays inside the table.
 
 ```cryptol
 inTable : { phase : Phase } -> Bit

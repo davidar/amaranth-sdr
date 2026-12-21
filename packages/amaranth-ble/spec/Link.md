@@ -1,61 +1,48 @@
-# Bluetooth LE packets: whitening, bytes, length, CRC
+# Bluetooth LE link layer: framing, whitening, CRC
 
-This is the specification of what a Bluetooth Low Energy packet looks like as a sequence of bits, and of how a
-receiver turns those bits back into bytes.
+The bit-level format of a Bluetooth LE packet on the uncoded 1 Mbit/s PHY, and the receiver that recovers bytes
+from it once the access address has been found. After the Bluetooth Core Specification, Vol 6 Part B, sections
+2.1 (packet format), 3.1.1 (CRC) and 3.2 (whitening).
 
-The file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module. Cryptol is a small functional
-language, close to Haskell, whose types are bit widths: `[8]` is a byte, `[24]` a 24-bit word, `[n][8]` a list
-of n bytes. The prose here is the documentation and the code blocks are the specification itself. They run: load
-the file with `cryptol Link.md` and try `transmit 37 0x555555 [0x40, 0x00]`. The FPGA receiver in this package,
-`BleRx`, is formally proved to behave as the code below says, for every possible input (`formal/`, proof
-`blerx_link`).
-
-Nothing here describes how the FPGA design is built. It follows the Bluetooth Core Specification, Vol 6 Part B,
-sections 2.1 (packet format), 3.1.1 (CRC) and 3.2 (whitening).
+This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
+specification, and `cryptol Link.md` loads them (try `transmit 37 0x555555 [0x40, 0x00]`). The gateware receiver
+`BleRx` is formally proved to follow `tick` below for every input (`formal/`, proof `blerx_link`).
 
 ```cryptol
 module Link where
 ```
 
-## The packet
+## Packet format
 
-A radio sends one bit at a time. A BLE packet at the basic 1 Mbit/s rate is this sequence of bits, first on the
-left:
+In transmission order:
 
 ```text
 preamble (8 bits) | access address (32 bits) | PDU (2 + length bytes) | CRC (24 bits)
                                               \_________ whitened ___________________/
 ```
 
-- The **preamble** is 01010101 or 10101010. It carries no information; it gives the receiver a moment to lock on
-  to the signal before anything important arrives.
-- The **access address** says whose packet this is, a bit like a port number. All advertising packets (the
-  "I am here" broadcasts) use 0x8E89BED6; each connection between two devices picks a random one.
-- The **PDU** is the payload as far as this layer cares: a header byte, a length byte, then `length` more bytes.
-- The **CRC** is a checksum over the PDU, so that the receiver can tell a damaged packet from a good one.
-- **Whitening** scrambles the PDU and CRC bits, for a reason explained below.
+- Preamble: alternating bits, 01010101 or 10101010. It carries no information; the receiver's gain and timing
+  settle during it.
+- Access address: identifies the link. 0x8E89BED6 for advertising, chosen at random for each connection.
+- PDU: a header byte, a length byte, then `length` bytes of payload.
+- CRC: 24 bits, over the PDU.
 
 Bytes are sent least significant bit first.
 
-A receiver has two quite different jobs. The first is to notice, in a noisy radio signal, that a preamble and an
-access address just went by. That is signal processing and statistics, and it is not specified here. The second
-starts once that has happened: someone says "a packet starts now, on this channel", and then hands over one bit
-at a time. That is this file.
+Finding the preamble and access address in the sampled signal is the demodulator's job and is not specified
+here. This file starts where that ends: an indication that a packet starts, with its channel number, and then
+one bit at a time.
 
 ## Whitening
 
-Radios are bad at long runs of the same bit. The receiver keeps its sense of timing, and of where "0" ends and
-"1" begins, from the changes in the signal, and a payload of a hundred zero bytes would give it none. So before
-sending, the bits are XORed with a fixed pseudo-random sequence, and the receiver XORs with the same sequence to
-get them back. It is not encryption: the sequence depends only on the radio channel number, which everyone knows.
+A receiver recovers bit timing and its decision threshold from the transitions in the signal, so a long run of
+equal bits degrades it. The PDU and CRC are therefore XORed with a pseudo-random sequence, and the receiver XORs
+with the same sequence to undo it. The sequence depends only on the channel number; it is not a cipher.
 
-The sequence comes from a linear-feedback shift register (LFSR), the hardware world's cheap random number
-generator: a few bits of state, shifted along one place per step, with one XOR. Here the state is 7 bits. The
-standard numbers them "position 0" to "position 6"; position k is bit k of the word below (`x ! k` in Cryptol).
-
-The state starts with position 0 set to 1 and positions 1 to 6 holding the channel number (0 to 39), most
-significant bit in position 1. Because of that leading 1 the state is never all zeros, which matters: all zeros
-is the one state an LFSR never leaves.
+It is the output of a 7-bit linear-feedback shift register with polynomial x^7 + x^4 + 1. The standard numbers
+the register's positions 0 to 6; position k is bit k of the word here (`x ! k`). Initially position 0 is 1 and
+positions 1 to 6 hold the channel index, most significant bit in position 1. The fixed 1 excludes the all-zero
+state, which the register would never leave.
 
 ```cryptol
 type Lfsr = [7]
@@ -64,8 +51,8 @@ whiteningStart : [6] -> Lfsr
 whiteningStart channel = reverse channel # [True]
 ```
 
-One step: the bit in position 6 is the output. Every bit moves up one position, and the output bit is fed back in
-at position 0 and also XORed into position 4.
+Each step outputs position 6, moves every bit up one position, and feeds the output into position 0 and, by
+XOR, into position 4.
 
 ```cryptol
 whiteningStep : Lfsr -> (Bit, Lfsr)
@@ -73,8 +60,7 @@ whiteningStep lfsr = (out, (lfsr << 1) ^ (if out then 0b0010001 else zero))
   where out = lfsr ! 6
 ```
 
-The whole sequence for a channel, as an endless list. (Cryptol is lazy, so `[inf]` is fine; `states` is defined
-in terms of itself, the way one writes the Fibonacci numbers in Haskell.)
+The sequence for a channel:
 
 ```cryptol
 whitening : [6] -> [inf]
@@ -84,19 +70,11 @@ whitening channel = [ l ! 6 | l <- states ]
 
 ## CRC
 
-A CRC (cyclic redundancy check) is a checksum that is good at catching the kinds of damage radios cause. The
-mathematical definition is "treat the message as a huge polynomial with 0/1 coefficients and take the remainder
-after dividing by a fixed polynomial". The practical definition, the one everybody implements, is another shift
-register: feed the message bits through it one at a time, and whatever is left in the register at the end is the
-checksum.
+A 24-bit CRC with polynomial x^24 + x^10 + x^9 + x^6 + x^4 + x^3 + x + 1, computed by shift register over the
+PDU bits in transmission order. The x^24 term is the bit shifted out, so it is not part of the constant.
 
-BLE uses a 24-bit register and the polynomial x^24 + x^10 + x^9 + x^6 + x^4 + x^3 + x + 1. Cryptol can write a
-polynomial as a bit pattern directly; the x^24 term is the bit that falls off the top of the register, so it is
-left out.
-
-The register does not start at zero. It starts at a value called CRCInit: 0x555555 for advertising packets, and
-for a connection a value the two devices agreed when they connected. (So a receiver following the wrong
-connection sees every CRC fail.)
+The register is preset to CRCInit: 0x555555 on the advertising channels, and a value agreed at connection setup
+otherwise. A receiver with the wrong CRCInit therefore rejects every packet.
 
 ```cryptol
 type Crc = [24]
@@ -108,14 +86,10 @@ crcStep : Crc -> Bit -> Crc
 crcStep crc bit = (crc << 1) ^ (if (crc ! 23) ^ bit then crcPoly else zero)
 ```
 
-## Sending
+## Transmit
 
-Now a whole packet, after the access address, is short to write down. Take the PDU's bytes, each least
-significant bit first (`reverse`, because Cryptol writes the most significant bit first). Run them through the
-CRC register and append what is left in it: as a 24-bit word, its first bit is position 23, which is the order
-the standard sends it in. XOR the lot with the whitening sequence.
-
-The type says that n bytes in give 8n + 24 bits out, and Cryptol checks that the code agrees.
+The bits after the access address: the PDU's bytes, each least significant bit first, then the CRC register
+from position 23 down, all XORed with the whitening sequence.
 
 ```cryptol
 transmit : {n} (fin n) => [6] -> Crc -> [n][8] -> [8 * n + 24]
@@ -124,13 +98,12 @@ transmit channel crcInit pdu = (bits # crc) ^ take (whitening channel)
         crc  = foldl crcStep crcInit bits
 ```
 
-## Receiving
+## Receive
 
-The receiver is the same computation backwards, but it has to work bit by bit as the bits arrive, and it does not
-know how long the packet is until the length byte has gone by. So it is written as a state machine: a record of
-what it remembers, and a function from (state, next bit) to (new state, what happened).
+The receiver consumes one bit per step and is written as a state machine, since the length of the packet is
+known only once its second byte has arrived.
 
-What it remembers:
+State:
 
 ```cryptol
 type Receiver =
@@ -144,8 +117,8 @@ type Receiver =
   , mismatch : Bit }                // one of them was not what the CRC register sent
 ```
 
-What one step can report: a PDU byte is complete (the header and length bytes are reported too, the CRC is not),
-or the packet has ended, with a verdict on its CRC.
+What a step can report: a completed PDU byte (the header and length bytes included, the CRC not), or the end of
+the packet with the CRC verdict.
 
 ```cryptol
 type Event = { byteValid : Bit, byte : [8], endValid : Bit, crcOk : Bit }
@@ -154,28 +127,23 @@ nothing : Event
 nothing = zero
 ```
 
-A packet starts with fresh state:
+State at the start of a packet:
 
 ```cryptol
 begin : [6] -> Crc -> Receiver
 begin channel crcInit = { zero | inFrame = True, lfsr = whiteningStart channel, crc = crcInit }
 ```
 
-One received bit. It is un-whitened first. Then there are three cases, tried in this order:
+A received bit is de-whitened, and is then one of:
 
-1. We are past the PDU, so this is a CRC bit. Compare it with the next bit our own CRC register would send. After
-   24 of them the packet is over, and the CRC was good if all 24 matched.
-2. It is a PDU bit that does not complete a byte. Feed it to the CRC register and put it in its place in the byte.
-3. It completes a byte. Report the byte. The second byte of the PDU is the length, and the PDU is over after
+1. A CRC bit, the PDU being complete. It is compared with the corresponding bit of the local CRC register. The
+   packet ends after 24 of them, and the CRC is good if all 24 matched.
+2. A PDU bit that does not complete a byte. It enters the CRC register and the byte being assembled.
+3. A PDU bit that completes a byte. The byte is reported. The second byte is the length, and the PDU ends after
    2 + length bytes.
 
-The length byte is believed as received. If it was damaged, the packet "ends" in the wrong place and the CRC
-fails, which is the right outcome. Nothing ends a packet early, so a packet is at most 2 + 255 bytes and 24 CRC
-bits long.
-
-A note on reading the code: there is no assignment in Cryptol. `{ s | nbit = 5 }` is a copy of the record `s`
-with one field changed. The outcome is at the top, and the named pieces it is built from are in the `where`
-block underneath.
+The length byte is taken as received: if it was corrupted, the packet ends in the wrong place and the CRC fails.
+Nothing ends a packet early, so a packet runs for at most 2 + 255 bytes and the CRC.
 
 ```cryptol
 receiveBit : Receiver -> Bit -> (Receiver, Event)
@@ -201,18 +169,16 @@ receiveBit s airBit =
     length' = if nbyte' == 2 then byte' else s.length
 ```
 
-### One tick of the clock
+### Per clock
 
-The FPGA does not work "one received bit at a time"; it works one clock tick at a time (120 million a second
-here), and in most ticks nothing arrives. So that the specification can be compared with it tick for tick, this
-wraps `receiveBit` in a function that is called on every tick with whatever the signal-processing front end has
-to say:
+The gateware is compared with this specification clock by clock, so `tick` wraps `receiveBit` as a function of
+what the demodulator presents on one clock:
 
-- `start`: a preamble and access address were just found; use this `channel` and `crcInit` for the packet.
-- `bitValid`: `airBit` is the next bit of the packet, as received (still whitened).
+- `start`: the access address was found; `channel` and `crcInit` apply to the packet now beginning.
+- `bitValid`: `airBit` is the next bit of the packet, still whitened.
 
-Both can be true in the same tick. Usually neither is. The front end does not look for a new packet until the
-current one has ended, so `start` never comes in the middle of one.
+Both may be set on the same clock, and on most clocks neither is. The demodulator does not search for a packet
+while one is in progress, so `start` does not occur mid-packet.
 
 ```cryptol
 type Demod = { start : Bit, channel : [6], crcInit : Crc, bitValid : Bit, airBit : Bit }
@@ -222,11 +188,10 @@ tick s i = if s'.inFrame /\ i.bitValid then receiveBit s' i.airBit else (s', not
   where s' = if i.start then begin i.channel i.crcInit else s
 ```
 
-### What is always true
+### Invariant
 
-An invariant: a statement about the state that holds at every tick, whatever arrives. The proof against the FPGA
-design establishes this as well. It is what guarantees the counters above never overflow their bit widths, which
-in Cryptol (as in C with unsigned integers) would silently wrap around.
+`valid` holds on every clock, whatever the input; the proof against the gateware establishes it as well. It
+bounds the counters, whose fixed-width arithmetic would otherwise wrap silently.
 
 ```cryptol
 valid : Receiver -> Bit
@@ -234,9 +199,9 @@ valid s = s.nbyte <= 257 /\ s.ncrc <= 24
        /\ (s.inFrame ==> s.ncrc < 24 /\ (~ s.inCrc /\ s.nbyte >= 2 ==> s.nbyte < 2 + zext s.length))
 ```
 
-## Receiving what was sent
+## Round trip
 
-To tie the two halves together: feed the bits `transmit` produces into the receiver, one per tick.
+`receive` runs the receiver over a sequence of bits, one per clock.
 
 ```cryptol
 receive : {n} (fin n) => [6] -> Crc -> [n] -> [n]Event
@@ -246,9 +211,9 @@ receive channel crcInit air = drop`{1} [ e | (_, e) <- steps ]
                 | (s, _) <- steps | b <- air ]
 ```
 
-For a PDU with three payload bytes, on any channel and with any CRCInit, the receiver reports exactly the five
-bytes that were sent, one every eighth bit, then the end of the packet on the last bit with a good CRC, and
-nothing else. `:check roundTrip` in Cryptol tests this on random packets.
+For a PDU with three payload bytes, on any channel and with any CRCInit, the receiver reports the five bytes
+sent, one on every eighth bit, then the end of the packet with a good CRC on the last bit, and nothing else.
+`:check roundTrip` tests this on random packets.
 
 ```cryptol
 property roundTrip (channel : [6]) (crcInit : Crc) (header : [8]) (payload : [3][8]) =
