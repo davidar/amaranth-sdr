@@ -4,8 +4,7 @@ To pick one radio channel out of a wide slice of spectrum, the slice is first sh
 wanted channel sits at the centre ([Premix.md](Premix.md) explains why multiplying by a rotating point does
 that). `Premix` can only shift by whole MHz, because its oscillator is a 60-entry table that repeats exactly.
 This file specifies the oscillator used when the shift has to be *any* frequency, set at run time: a numerically
-controlled oscillator, NCO for short. It is written for someone who knows software and is curious about the
-radio side.
+controlled oscillator, NCO for short.
 
 It is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional language,
 close to Haskell, whose types are bit widths (`[32]` is a 32-bit word). The code blocks are the specification

@@ -2,8 +2,7 @@
 
 Sometimes a stream of samples has to be turned into one with twice as many samples a second that represents the
 same signal: here, on the way to the transmitter, which wants its samples faster than the modulators produce
-them. This file specifies how that is done in this repository. It is written for someone who knows software and
-is curious about the radio side.
+them. This file specifies how that is done in this repository.
 
 It is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional language,
 close to Haskell, whose types are bit widths (`[16]` is a 16-bit word, `[8][16]` a list of eight of them). The

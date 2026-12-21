@@ -3,8 +3,7 @@
 A software-defined radio digitises a wide slice of spectrum at once, here 60 MHz of it, and then picks out the
 narrow channels it cares about with arithmetic. The first step of picking out a channel is to slide the whole
 slice up or down in frequency so that the wanted channel lands somewhere convenient. This file specifies that
-step as this repository does it. It is written for someone who knows software and is curious about the radio
-side.
+step as this repository does it.
 
 It is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional language,
 close to Haskell, whose types are bit widths (`[12]` is a 12-bit word). The code blocks are the specification

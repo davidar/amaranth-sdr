@@ -1,14 +1,13 @@
 # Logarithmic level code
 
 The receivers in this repository report how strong a signal was (its RSSI, or the power in a frequency band) as
-one byte. This file defines what that byte means. It is written for someone who knows software and is curious
-about the radio side.
+one byte. This file defines what that byte means.
 
 Signal levels span a huge range: a nearby transmitter can be a million times stronger than a distant one that is
 still perfectly readable. Reported linearly in a few bits, every weak signal reads as zero, which is what an
 earlier version did, for most frames that arrived intact. People who work with radio therefore use a logarithmic
-scale (decibels). The code below is a cheap integer approximation of one: it needs no multiplier and no table, it
-keeps eight steps for every doubling of the level, and it covers 24 bits of level in one byte. It is the same
+scale (decibels). The code below is a cheap integer approximation of one: it needs no multiplier and no table,
+it keeps eight steps for every doubling of the level, and it covers 24 bits of level in one byte. It is the same
 idea as a floating-point number with a 5-bit exponent and a 3-bit mantissa.
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional

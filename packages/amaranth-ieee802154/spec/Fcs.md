@@ -1,9 +1,8 @@
 # IEEE 802.15.4 frame check sequence
 
-IEEE 802.15.4 is the radio standard underneath Zigbee and Thread. Every frame it sends ends in a 16-bit checksum,
-the frame check sequence (FCS), so that a receiver can throw away frames that were damaged on the air. This file
-is the specification of that checksum, written for someone who knows software and is curious about the radio
-side.
+IEEE 802.15.4 is the radio standard underneath Zigbee and Thread. Every frame it sends ends in a 16-bit
+checksum, the frame check sequence (FCS), so that a receiver can throw away frames that were damaged on the air.
+This file is the specification of that checksum.
 
 It is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: Cryptol is a small functional language,
 close to Haskell, whose types are bit widths (`[16]` is a 16-bit word, `[n][8]` a list of n bytes). The code

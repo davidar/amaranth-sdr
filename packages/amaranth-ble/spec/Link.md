@@ -1,12 +1,11 @@
 # Bluetooth LE packets: whitening, bytes, length, CRC
 
 This is the specification of what a Bluetooth Low Energy packet looks like as a sequence of bits, and of how a
-receiver turns those bits back into bytes. It is written for someone who knows software and is curious about the
-radio side; no hardware background is assumed.
+receiver turns those bits back into bytes.
 
 The file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module. Cryptol is a small functional
-language, close to Haskell, whose types are bit widths: `[8]` is a byte, `[24]` a 24-bit word, `[n][8]` a list of
-n bytes. The prose here is the documentation and the code blocks are the specification itself. They run: load
+language, close to Haskell, whose types are bit widths: `[8]` is a byte, `[24]` a 24-bit word, `[n][8]` a list
+of n bytes. The prose here is the documentation and the code blocks are the specification itself. They run: load
 the file with `cryptol Link.md` and try `transmit 37 0x555555 [0x40, 0x00]`. The FPGA receiver in this package,
 `BleRx`, is formally proved to behave as the code below says, for every possible input (`formal/`, proof
 `blerx_link`).
