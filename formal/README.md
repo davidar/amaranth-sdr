@@ -3,10 +3,12 @@
 SymbiYosys model checks of DSP, BLE and 802.15.4 blocks against their exact models. Each proof builds the block with
 Amaranth, converts it to RTLIL, and checks it against a SystemVerilog property module in `props/` (`sby.py` writes
 the `.sby` file). Needs `sby`, `yosys` (with `yosys-abc`) and `z3` on PATH (`HDL_BIN=dir` puts a tool prefix first);
-`nco_table_prove` also needs `bitwuzla`.
+`nco_table_prove` also needs `bitwuzla`, and the proofs against Cryptol specifications (`blerx_link`, `premix`,
+`logenc_*`, `crc16_byte`) need `saw` ([SAW](https://github.com/GaloisInc/saw-script), whose release bundles
+Cryptol); tests that need a missing tool are skipped.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (22 tests, ~80 s)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (34 tests, ~3.5 min; 11 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -20,12 +22,12 @@ running beside them.
 
 | proof | block and claim | conditions | engine | time | result |
 |---|---|---|---|---|---|
-| logenc_w8/16/21/24 | `amaranth_dsp.logenc.log_encode` == the model's integer rule | combinational, all inputs | smtbmc z3 | 0.4 s each | PROVED |
-| crc16_byte | `amaranth_ieee802154.rx.crc16_byte` (flattened XOR map) == bit-serial CRC-16 0x8408 | all states x all bytes | smtbmc z3 | 1.2 s | PROVED |
-| premix_osc | `Premix(-1)`: oscillator index and input pairing == `premix_model` | any strobe pattern | abc pdr | 11 s | PROVED |
+| logenc_w8/16/21/24 | `amaranth_dsp.logenc.log_encode` == `logEncode` of the Cryptol specification `packages/amaranth-dsp/spec/LogEncode.md` | combinational, all inputs | smtbmc z3 | 0.4 s each | PROVED |
+| crc16_byte | `amaranth_ieee802154.rx.crc16_byte` (flattened XOR map) == `crcByte` of the Cryptol specification `packages/amaranth-ieee802154/spec/Fcs.md` | all states x all bytes | smtbmc z3 | 1.2 s | PROVED |
+| premix | `Premix(-1)`: every output sample == `mix` of the Cryptol specification `packages/amaranth-dsp/spec/Premix.md` (table, both products, sums, floor to 16 bits), 3 clocks after its input | any samples, any strobe pattern | smtbmc yices | 0.4 s | PROVED |
 | nco_table | `TunableDdc` NCO: accumulator, quarter-table RAM, quadrant fold == `nco_mix` | any strobe, any increment | abc bmc3 | 34 s | bounded 12 |
 | nco_table_prove | same, unbounded | | smtbmc bitwuzla (k-induction, depth 12) | 63 s | PROVED |
-| blerx_bits | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24 == a golden from the spec | any bits, any timing | smtbmc z3, k=4 | 1.1 s | PROVED |
+| blerx_link | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24 == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`), whose invariant `valid` holds | any bits, any timing | smtbmc z3, k=4 | 0.7 s | PROVED |
 | blerx_budget27 | `BleRx` schedule: strobes >= 27 clocks apart never hit a running CORDIC, never restart the correlator, never overwrite the sample before the correlator's tag capture | any input | abc pdr | 2.8 s | PROVED (26 clocks: FAIL, the budget is exactly 27) |
 | fft12_ctrl, fft30_ctrl | `Fft(N)` stb/sof pipeline == a delay-line model | any stb pattern, on-grid sof | abc pdr | 25 s / 15 min | PROVED |
 | fft12_anysof43 / 44 | `Fft(12)`: sof_out right again R strobes after an off-grid sof_in | any sof | abc bmc3 | 1.6 s / 25 min | FAIL (43) / bounded 61 (44) |
@@ -34,9 +36,39 @@ running beside them.
 | pfb12/30_ctrl_exact | same, plus "stb stays up" | strobe exactly every 2nd clock | abc pdr | 0.9 / 3.6 s | PROVED |
 | halfband_b4 .. b24 | `interp.Halfband2(B)`: output == floor/clamp of the exact 48-bit tap sum (error in [0, 1) LSB); passthrough phase exact | any strobe pattern, all inputs | abc pdr | 1.4-4 s | PROVED |
 
-Mutants that must FAIL (`test_formal.py`): Pfb latency +1, Fft latency -1, one log_encode output altered, CRC-16
-polynomial 0x8409, halfband tap T2+1, BleRx CRC-24 polynomial bit 0 flipped, Premix step 59 instead of 1, one NCO
-table entry +1, BleRx budget 26 clocks.
+Mutants that must FAIL (`test_formal.py`): Pfb latency +1, Fft latency -1, the log code specification with two
+mantissa bits, the FCS specification with another generator, halfband tap T2+1, the BLE specification with one thing
+changed (CRC polynomial, whitening tap, length rule, bit order), the Premix specification with one thing changed
+(two table entries, the conjugate, the scaling, the table wrap) or stepped at 59 instead of 1, one NCO table entry
++1, BleRx budget 26 clocks.
+
+## Specifications in Cryptol
+
+Four proofs take their reference from a specification instead of stating it in the property file:
+
+| proof | specification | what is taken from it |
+|---|---|---|
+| blerx_link | `packages/amaranth-ble/spec/Link.md` | the receiver's per-clock step `tick` and its invariant `valid` |
+| crc16_byte | `packages/amaranth-ieee802154/spec/Fcs.md` | `crcByte` |
+| logenc_w* | `packages/amaranth-dsp/spec/LogEncode.md` | `logEncode` |
+| premix | `packages/amaranth-dsp/spec/Premix.md` | the per-clock step `tick`, its invariant `inTable`, and the two halves of `mix`: `oscillator` and `rotate` |
+
+Each specification is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: a document to read, which
+also runs (`cryptol Link.md`) and states properties of its own that Cryptol proves or tests. The property file only
+connects a reference circuit to the gateware, states that the outputs agree, and, for `blerx_link`, carries the
+induction lemmas (which register of the gateware is which variable of the specification).
+
+The reference circuit comes from `cryptol.py`: SAW exports the Cryptol function as Verilog (for a step function,
+registers are added around it), and the result is then proved equal to the function for every input (and state)
+by reading it back through SAW's separate Yosys import. So a proof does not rest on SAW's (experimental) Verilog
+export, nor on the glue; it rests on SAW's import and export not being wrong in the same way, and, for a step
+function, on the reference's registers starting at zero.
+
+`test_formal.py` also checks each specification against the package's Python model (`amaranth_ble.model`'s
+framing, which was checked on air; `crc16`; `log_encode_np`), runs the specifications' own properties, checks
+mutants of each that must fail, and that the read-back check notices a tampered circuit.
+
+The other proofs still state their reference in the property file, written by hand from the Python model.
 
 ## Not proved
 

@@ -41,3 +41,31 @@ jobs:
         run: python -m pytest -q -m "not slow and not air"
       - name: cross-package tests
         run: python -m pytest -q tests
+
+  # The proofs that tie the gateware to the specifications in packages/*/spec (formal/README.md). They need
+  # SymbiYosys, Yosys and solvers (OSS CAD Suite) and SAW with Cryptol; both are pinned releases.
+  formal:
+    runs-on: ubuntu-24.04
+    env:
+      OSS_CAD_SUITE: https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-21/oss-cad-suite-linux-x64-20261221.tgz
+      SAW: https://github.com/GaloisInc/saw-script/releases/download/v1.6/saw-1.6-ubuntu-24.04-X64-with-solvers.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install the tools
+        run: |
+          mkdir -p "$HOME/tools/saw"
+          curl -fsSL "$OSS_CAD_SUITE" | tar xz -C "$HOME/tools"
+          curl -fsSL "$SAW" | tar xz -C "$HOME/tools/saw" --strip-components=1
+          # SAW first: its bundled solvers are the ones it was released with
+          echo "$HOME/tools/saw/bin" >> "$GITHUB_PATH"
+          echo "$HOME/tools/oss-cad-suite/bin" >> "$GITHUB_PATH"
+      - name: Install the packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]"
+      - name: Formal proofs and specification checks
+        run: python -m pytest -m formal formal -q -rs

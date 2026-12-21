@@ -38,6 +38,7 @@ class Proof:
     extra: str = ""
     pre: str = ""                 # yosys commands before prep (e.g. proc -norom: keep a golden case table as logic)
     multiclock: bool = False      # sby multiclock on (several free clocks; transport proofs)
+    needs: tuple = ()             # tools beyond sby, yosys and z3 (e.g. "saw" for a Cryptol specification)
 
 
 def _fft(n, width=16):
@@ -60,8 +61,14 @@ def _pfb(kind, exact=False):
     return b
 
 
-def _logenc(w):
+LOGENC = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "LogEncode.md"
+FCS = HERE.parent / "packages" / "amaranth-ieee802154" / "spec" / "Fcs.md"
+
+
+def _logenc(w, replace=None):
     def b():
+        import tempfile
+        from . import cryptol
         from amaranth import Elaboratable, Module, Signal
         from amaranth_dsp.logenc import log_encode
 
@@ -75,12 +82,16 @@ def _logenc(w):
                 return m
         le = Le()
         from amaranth.back import rtlil
-        return {"le": rtlil.convert(le, name="le", ports=[le.v, le.code])}, dict(W=w)
+        ref = cryptol.function_circuit(LOGENC, f"\\(v : [{w}]) -> logEncode (zext v)", "logenc_ref",
+                                       tempfile.mkdtemp(prefix="logenc-"), replace=replace)
+        return {"le": rtlil.convert(le, name="le", ports=[le.v, le.code])}, dict(W=w), (ref,)
     return b
 
 
-def _blerx_bits():
-    import os, tempfile
+def _blerx_cut():
+    """BleRx as RTLIL with its demodulator front end cut away (the sliced bit and the sync decision become free
+    inputs bv_i, braw_i, dec_i, ok1_i, gt_i) and its bit-level registers brought out as *_o."""
+    import tempfile
     from amaranth_ble.rx import BleRx
     il = sby.amaranth_il(BleRx(), "blerx")
     cut = ["bv", "braw", "dec", "ok1", "gt"]
@@ -88,8 +99,20 @@ def _blerx_bits():
     script = (f"expose -cut {' '.join('w:' + c for c in cut)}\nexpose {' '.join('w:' + o for o in obs)}\n"
               + "cd blerx\n" + "".join(f"rename {c}.i {c}_i\n" for c in cut)
               + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n")
-    work = tempfile.mkdtemp(prefix="blerx-prep-")
-    return {"blerx": sby.yosys_prep(il, "blerx", script, work)}, {}
+    return sby.yosys_prep(il, "blerx", script, tempfile.mkdtemp(prefix="blerx-prep-"))
+
+
+BLE_LINK = HERE.parent / "packages" / "amaranth-ble" / "spec" / "Link.md"
+
+
+def _blerx_link(replace=None):
+    """BleRx with its front end cut, and the reference: `tick` of the Cryptol specification Link.md as a circuit.
+    `replace=(old, new)` builds the reference from the specification with that text changed (a mutant)."""
+    import tempfile
+    from . import cryptol
+    ref = cryptol.step_circuit(BLE_LINK, "tick", "ble_ref", tempfile.mkdtemp(prefix="ble-link-"),
+                               invariant="valid", replace=replace)
+    return {"blerx": _blerx_cut()}, {}, (ref,)
 
 
 def _halfband(bits):
@@ -102,7 +125,9 @@ def _halfband(bits):
     return b
 
 
-def _crc16():
+def _crc16(replace=None):
+    import tempfile
+    from . import cryptol
     from amaranth import Elaboratable, Module, Signal
     from amaranth.back import rtlil
     from amaranth_ieee802154.rx import crc16_byte
@@ -116,7 +141,8 @@ def _crc16():
             m.d.comb += self.nxt.eq(crc16_byte(self.crc, self.data))
             return m
     c = C16()
-    return {"c16": rtlil.convert(c, name="c16", ports=[c.crc, c.data, c.nxt])}, {}
+    ref = cryptol.function_circuit(FCS, "crcByte", "crc_ref", tempfile.mkdtemp(prefix="crc16-"), replace=replace)
+    return {"c16": rtlil.convert(c, name="c16", ports=[c.crc, c.data, c.nxt])}, {}, (ref,)
 
 
 def _nco(mut=False):
@@ -138,25 +164,25 @@ def _nco(mut=False):
     return {"tddc": il}, {}, (work / "ncotab.sv",)
 
 
-def _premix(step_override=None):
+PREMIX = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Premix.md"
+
+
+def _premix(replace=None):
     import tempfile
+    from . import cryptol
     from amaranth_dsp.premix import Premix
-    from amaranth_dsp.ddc import osc_table, FS_MHZ
     il = sby.amaranth_il(Premix(-1), "pm")
-    obs = ["c0", "s0", "i0", "q0", "v0"]
+    obs = ["idx", "c0", "s0", "i0", "q0", "v0"]
     work = Path(tempfile.mkdtemp(prefix="premix-prep-"))
     il = sby.yosys_prep(il, "pm", f"expose {' '.join('w:' + o for o in obs)}\ncd pm\n"
                         + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", work)
-    cos_t, sin_t = osc_table(12)
-    step = 1 % FS_MHZ if step_override is None else step_override   # premix_model: (-shift) % 60, shift -1
-    lines = ["module osctab (input [5:0] k, output reg signed [11:0] c, output reg signed [11:0] s);",
-             "  always @(*) case (k)"]
-    for k in range(60):
-        idx = (k * step) % FS_MHZ
-        lines.append(f"    6'd{k}: begin c = {cos_t[idx]}; s = {sin_t[idx]}; end")
-    lines += ["    default: begin c = 0; s = 0; end", "  endcase", "endmodule"]
-    (work / "osctab.sv").write_text("\n".join(lines) + "\n")
-    return {"pm": il}, {}, (work / "osctab.sv",)
+    refs = (cryptol.step_circuit(PREMIX, "tick", "premix_ref", work / "tick", invariant="inTable", replace=replace),
+            cryptol.function_circuit(PREMIX, "\\(p : [6]) -> (c # s where (c, s) = oscillator p)", "osc_ref",
+                                     work / "osc", replace=replace),
+            cryptol.function_circuit(PREMIX, "\\(c : [12]) (s : [12]) (i : [12]) (q : [12]) -> "
+                                     "(re # im where (re, im) = rotate (c, s) (i, q))", "rot_ref",
+                                     work / "rot", replace=replace))
+    return {"pm": il}, {}, refs
 
 
 def _blerx_budget(space):
@@ -186,14 +212,16 @@ PROOFS = [
           note="Pfb(30), strobe exactly every 2nd clock: output strobe never drops once up"),
 ]
 PROOFS += [Proof(f"logenc_w{w}", _logenc(w), "logenc.sv", "logenc_chk", mode="bmc", engine="smtbmc z3",
-                 depth=1, cheap=True, note=f"log_encode({w}-bit) == log_encode_np for all inputs")
+                 depth=1, cheap=True, needs=("saw",),
+                 note=f"log_encode({w}-bit) == logEncode of spec/LogEncode.md for all inputs")
            for w in (8, 16, 21, 24)]
 PROOFS += [Proof(f"halfband_b{b}", _halfband(b), "halfband.sv", "halfband_chk", cheap=b in (16,),
                  note=f"Halfband2({b}): == floor/clamp of the exact 48-bit sum (error in [0, 1) LSB), any stb")
            for b in (4, 8, 12, 16, 20, 24)]
-PROOFS.append(Proof("blerx_bits", _blerx_bits, "blerx_bits.sv", "blerx_bits", mode="prove", engine="smtbmc z3",
-                    depth=4, cheap=True,
-                    note="BleRx after sync (front end cut): dewhitening, bytes, length, CRC-24 check == golden"))
+PROOFS.append(Proof("blerx_link", _blerx_link, "blerx_link.sv", "blerx_link", mode="prove", engine="smtbmc z3",
+                    depth=4, cheap=True, needs=("saw",),
+                    note="BleRx after sync (front end cut): dewhitening, bytes, length, CRC-24 check == the Cryptol "
+                         "specification packages/amaranth-ble/spec/Link.md"))
 PROOFS.append(Proof("nco_table", _nco, "nco.sv", "nco_chk", mode="bmc", engine="abc bmc3", depth=12, cheap=True,
                     pre="proc -norom",
                     note="bounded (z3 k-induction did not finish in 25 min): TunableDdc NCO == nco_mix, any stb and increment"))
@@ -201,8 +229,9 @@ PROOFS.append(Proof("nco_table_prove", _nco, "nco.sv", "nco_chk", mode="prove", 
                     pre="proc -norom",
                     note="PROVED by k-induction with bitwuzla (62 s idle, 195 s on a busy machine, 20 Dec 2026; z3 did not finish in 25 min): "
                          "TunableDdc NCO == nco_mix, any stb and increment, unbounded"))
-PROOFS.append(Proof("premix_osc", _premix, "premix.sv", "premix_chk", mode="prove", engine="abc pdr", cheap=True,
-                    note="Premix(-1): sample n meets table entry n*step mod 60 (premix_model), any stb"))
+PROOFS.append(Proof("premix", _premix, "premix.sv", "premix_chk", mode="prove", engine="smtbmc yices", depth=4,
+                    cheap=True, needs=("saw",),
+                    note="Premix(-1): every output sample == mix of spec/Premix.md (table, products, floor), any stb"))
 PROOFS.append(Proof("blerx_budget27", _blerx_budget(27), "blerx_budget.sv", "blerx_budget", mode="prove",
                     engine="abc pdr", cheap=True,
                     note="BleRx per-sample schedule: strobes >= 27 clocks apart never collide with the CORDIC, the "
@@ -229,7 +258,8 @@ PROOFS.append(Proof("fft30_anysof103", _with(_fft(30), ANYSOF=103), "fft_ctrl.sv
                     engine="abc bmc3", depth=110,
                     note="bounded: sof_out right again 103 strobes after an off-grid sof_in (= latency 105 - 2)"))
 PROOFS.append(Proof("crc16_byte", _crc16, "crc16.sv", "crc16_chk", mode="bmc", engine="smtbmc z3", depth=1,
-                    cheap=True, note="802.15.4 crc16_byte == bit-serial CRC-16/KERMIT, all states x all bytes"))
+                    cheap=True, needs=("saw",),
+                    note="802.15.4 crc16_byte == crcByte of spec/Fcs.md, all states x all bytes"))
 
 
 

@@ -10,3 +10,5 @@ First release, split out of a private SDR project.
   and the ACK wait.
 - numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 39 tests, 6 marked slow.
 - Constants checked against the IEEE 802.15.4 symbol-to-chip table and the standard's worked FCS example.
+- `spec/Fcs.md`: the frame check sequence as a literate Cryptol specification; `crc16_byte` is formally proved
+  against it.

@@ -9,16 +9,20 @@ with `python -m formal.proofs NAME`; README.md has their times.
 """
 import pytest
 
-from . import sby
-from .proofs import PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _blerx_bits, _premix, _nco, _blerx_budget
+from . import cryptol, sby
+from .proofs import (PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _premix, _nco, _blerx_budget,
+                     _blerx_link, BLE_LINK, FCS, LOGENC, PREMIX)
 
 pytestmark = pytest.mark.formal
 
 CHEAP = [p for p in PROOFS if p.cheap]
+needs_saw = pytest.mark.skipif(not cryptol.have_saw(), reason="saw not found on PATH")
 
 
 @pytest.mark.parametrize("p", CHEAP, ids=[p.name for p in CHEAP])
 def test_proof(p, tmp_path):
+    if "saw" in p.needs and not cryptol.have_saw():
+        pytest.skip("saw not found on PATH")
     r = run_proof(p, workdir=tmp_path / p.name, timeout=600)
     assert r.status == p.expect, f"{p.name}: {r.status} after {r.seconds:.0f} s\n{r.tail[-1500:]}"
 
@@ -40,16 +44,20 @@ def test_mutant_fft_latency(tmp_path):
          depth=60, tmp_path=tmp_path)
 
 
+@needs_saw
 def test_mutant_logenc(tmp_path):
-    ils, d = _logenc(21)()
-    _mut("le", ils, "logenc.sv", "logenc_chk", dict(d, MUT=1234567), mode="bmc", engine="smtbmc z3", depth=1,
-         tmp_path=tmp_path)
+    ils, d, v = _logenc(21, replace=("&& 7", "&& 3"))()         # the specification with two bits of mantissa
+    r = sby.run("le", ils, "logenc.sv", "logenc_chk", mode="bmc", engine="smtbmc z3", depth=1, defines=d, verilog=v,
+                workdir=tmp_path / "le", timeout=600)
+    assert r.status == "FAIL", r.status
 
 
+@needs_saw
 def test_mutant_crc16(tmp_path):
-    ils, d = _crc16()
-    _mut("crc", ils, "crc16.sv", "crc16_chk", {"POLY": "16'h8409"}, mode="bmc", engine="smtbmc z3", depth=1,
-         tmp_path=tmp_path)
+    ils, d, v = _crc16(replace=("x^^12 + x^^5", "x^^12 + x^^4"))   # the specification with another generator
+    r = sby.run("crc", ils, "crc16.sv", "crc16_chk", mode="bmc", engine="smtbmc z3", depth=1, defines=d, verilog=v,
+                workdir=tmp_path / "crc", timeout=600)
+    assert r.status == "FAIL", r.status
 
 
 def test_mutant_halfband_tap(tmp_path):
@@ -57,16 +65,48 @@ def test_mutant_halfband_tap(tmp_path):
     _mut("hb", ils, "halfband.sv", "halfband_chk", dict(d, T2=d["T2"] + 1), tmp_path=tmp_path)
 
 
-def test_mutant_blerx_crc_poly(tmp_path):
-    ils, d = _blerx_bits()
-    _mut("blerx", ils, "blerx_bits.sv", "blerx_bits", {"CPOLY": "24'h5A6001"}, mode="bmc", engine="smtbmc z3",
-         depth=40, tmp_path=tmp_path)
+PREMIX_MUTANTS = {
+    "table_entry": ("[  2047,  2036,  2002", "[  2047,  2035,  2002"),
+    "late_table_entry": (",  1773,  1870,  1947,  2002,  2036,  2047,  2036",
+                         ",  1773,  1870,  1947,  2002,  2036,  2046,  2036"),
+    "conjugate": ("times q c - times i s", "times q c + times i s"),
+    "scale": ("drop (re >>$ 8)", "drop (re >>$ 7)"),
+    "wrap": ("next >= 60", "next > 60"),
+}
 
 
-def test_mutant_premix_step(tmp_path):
-    ils, d, v = _premix(step_override=59)
-    r = sby.run("premix_mut", ils, "premix.sv", "premix_chk", defines=d, verilog=v, workdir=tmp_path / "pm", timeout=600)
-    assert r.status == "FAIL", r.status
+@needs_saw
+@pytest.mark.parametrize("name", [*PREMIX_MUTANTS, "step"])
+def test_mutant_premix(name, tmp_path):
+    """Premix.md with one thing changed, or the reference stepped at another frequency: Premix must not match."""
+    ils, d, v = _premix(replace=PREMIX_MUTANTS.get(name))
+    if name == "step":
+        d = dict(d, STEP="6'd59")
+    r = sby.run("premix_" + name, ils, "premix.sv", "premix_chk", mode="bmc", engine="smtbmc yices", depth=70,
+                defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+
+
+@needs_saw
+def test_premix_spec_matches_the_python_model():
+    """Premix.md's tables against osc_table, its mix against premix_model, and its own overflow property."""
+    import random
+    import numpy as np
+    from amaranth_dsp.ddc import osc_table
+    from amaranth_dsp.premix import premix_model
+    cos, sin = cryptol.evaluate(PREMIX, ["join oscCos", "join oscSin"])       # 60 entries of 12 bits, as one number
+    table = lambda word: [int(word, 16) >> 12 * (59 - k) & 4095 for k in range(60)]
+    assert (table(cos), table(sin)) == tuple([x % 4096 for x in t] for t in osc_table(12))
+    rng = random.Random(5)
+    n = 130
+    i = [rng.randrange(-2048, 2048) for _ in range(n)]; q = [rng.randrange(-2048, 2048) for _ in range(n)]
+    i[:4] = [2047, -2048, -2048, 2047]; q[:4] = [2047, -2048, 2047, -2048]
+    for shift in (-1, 7):
+        step = (-shift) % 60
+        wi, wq = premix_model(np.array(i), np.array(q), shift)
+        got = cryptol.evaluate(PREMIX, [f"(a # b where (a, b) = mix {k * step % 60} ({i[k]}, {q[k]}))" for k in range(n)])
+        assert [int(g, 16) for g in got] == [(int(a) % 65536) << 16 | int(b) % 65536 for a, b in zip(wi, wq)]
+    assert any(line.strip() == "Q.E.D." for line in cryptol.run(PREMIX, [":prove fits"]))
 
 
 def test_mutant_nco_table(tmp_path):
@@ -81,3 +121,74 @@ def test_blerx_budget_is_tight(tmp_path):
     ils, d = _blerx_budget(26)()
     r = sby.run("bud26", ils, "blerx_budget.sv", "blerx_budget", defines=d, workdir=tmp_path / "b", timeout=600)
     assert r.status == "FAIL", r.status
+
+
+LINK_MUTANTS = {
+    "crc_polynomial": ("x^^6 + x^^4", "x^^6 + x^^5"),
+    "whitening_tap": ("then 0b0010001", "then 0b0100001"),
+    "length_rule": ("nbyte' == 2 + zext length'", "nbyte' == 3 + zext length'"),
+    "bit_order": ("(zext [bit]) << s.nbit", "(zext [bit]) << (7 - s.nbit)"),
+}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", LINK_MUTANTS)
+def test_mutant_blerx_link(name, tmp_path):
+    """The Cryptol specification with one thing changed: BleRx must no longer match it."""
+    ils, d, v = _blerx_link(replace=LINK_MUTANTS[name])
+    r = sby.run("link_" + name, ils, "blerx_link.sv", "blerx_link", mode="bmc", engine="smtbmc z3", depth=40,
+                defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+
+
+@needs_saw
+def test_reference_circuit_is_checked_against_the_spec(tmp_path):
+    """A reference circuit is proved equal to its specification before use. That check must notice a circuit
+    that is not: here with two registers swapped in the wrapper, and with one constant changed in SAW's Verilog."""
+    path = cryptol.step_circuit(BLE_LINK, "tick", "ble_ref", tmp_path, invariant="valid")
+    good = path.read_text()
+    swapped = good.replace("s_inCrc, s_ncrc, s_mismatch, o_byteValid, o_byte, o_endValid, o_crcOk} <= next",
+                           "s_inCrc, s_ncrc, s_mismatch, o_byteValid, o_byte, o_crcOk, o_endValid} <= next")
+    constant = good.replace("9'h101", "9'h100", 1)
+    for bad in (swapped, constant):
+        assert bad != good
+        path.write_text(bad)
+        with pytest.raises(RuntimeError):
+            cryptol.check_circuit(BLE_LINK.name, "tick", "ble_ref", tmp_path, invariant="valid")
+    path.write_text(good)
+    cryptol.check_circuit(BLE_LINK.name, "tick", "ble_ref", tmp_path, invariant="valid")
+
+
+@needs_saw
+def test_cryptol_spec_matches_the_numpy_model():
+    """Link.md's transmit against amaranth_ble.model.frame_bits (the framing code that was checked on air), and
+    its own round-trip property on random packets."""
+    import random
+    from amaranth_ble import model
+    rng = random.Random(3)
+    cases = []
+    for ch, init in [(37, 0x555555), (0, 1), (39, 0x800000), (12, 0xA5C3F1), (21, 0xFFFFFF)]:
+        for length in (0, 1, 6, 37):
+            cases.append((ch, init, bytes([rng.randrange(256), length] + [rng.randrange(256) for _ in range(length)])))
+    exprs = [f"transmit {ch} ({init} : [24]) [{', '.join(f'{b:#04x}' for b in pdu)}]" for ch, init, pdu in cases]
+    got = cryptol.evaluate(BLE_LINK, exprs)
+    for (ch, init, pdu), value in zip(cases, got):
+        bits = model.frame_bits(pdu, model.AA_ADV, ch, init)[40:]
+        assert int(value, 16) == int("".join(map(str, bits)), 2), (ch, hex(init), pdu.hex())
+    assert any("Passed 100 tests" in line for line in cryptol.run(BLE_LINK, [":check roundTrip"]))
+
+
+@needs_saw
+def test_fcs_and_logenc_specs_match_the_python_models():
+    import random
+    from amaranth_dsp.logenc import log_encode_np
+    from amaranth_ieee802154.model import crc16
+    rng = random.Random(4)
+    frames = [[rng.randrange(256) for _ in range(n)] for n in (1, 2, 5, 9, 40, 127)]
+    got = cryptol.evaluate(FCS, [f"fcs [{', '.join(f'{b:#04x}' for b in f)}]" for f in frames])
+    assert [int(g, 16) for g in got] == [crc16(f) for f in frames]
+    levels = [0, 1, 15, 16, 17, 31, 32, 1000, 65535, 2**21 - 1, 2**24 - 1] + [rng.getrandbits(24) for _ in range(40)]
+    got = cryptol.evaluate(LOGENC, [f"logEncode {v}" for v in levels])
+    assert [int(g, 16) for g in got] == [log_encode_np(v) for v in levels]
+    out = cryptol.run(FCS, [":prove appendedFcsGivesZero"]) + cryptol.run(LOGENC, [":prove monotonic", ":prove bounded"])
+    assert sum(line.strip() == "Q.E.D." for line in out) == 3

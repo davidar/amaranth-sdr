@@ -23,7 +23,9 @@ Structure (one clock domain; needs >= 27 clocks between input strobes; the Ddc g
      a 255-byte PDU at 50 ppm drifts 0.4 samples), dewhitened, assembled LSB first, and run through
      the CRC-24; the length byte sets where the CRC starts.
 
-`rx_model` in model.py is this algorithm step for step; tests compare the two.
+`rx_model` in model.py is this algorithm step for step; tests compare the two. What step 4 has to do with the
+sliced bits is specified in spec/Link.md (Cryptol), and proved of this block for every bit stream (formal/,
+`blerx_link`).
 """
 import math
 

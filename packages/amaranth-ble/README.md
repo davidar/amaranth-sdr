@@ -7,6 +7,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 
 | Module | Block | What it does |
 |---|---|---|
+| [`spec/Link.md`](spec/Link.md) | | The link layer as a specification to read and run (literate Cryptol): whitening, CRC-24, packet layout, the receiver after sync. `BleRx` is formally proved against it (`formal/`, `blerx_link`) |
 | `amaranth_ble.rx` | `BleRx` | GFSK receiver: 4 MS/s complex in, dewhitened PDU bytes, CRC check, RSSI out |
 | `amaranth_ble.tx` | `BleTx` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added; raw mode |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
