@@ -16,8 +16,10 @@ def _ref_nco(n, f_off, n0):
 
 @pytest.mark.parametrize("f_off,n0", [(-17e6, 0), (18e6, 59_999_000), (3e6, 123_456_789)])
 def test_nco60_bit_identical(f_off, n0):
+    # equal to float32 rounding, not bit for bit: numpy's exp/cos/sin differ in the last place between CPUs
+    # (SIMD paths), most at the large phase arguments near the 60 M wrap
     a = m.nco60(200_000, f_off, n0)
-    assert np.array_equal(a.view(np.uint32), _ref_nco(200_000, f_off, n0).view(np.uint32))
+    np.testing.assert_allclose(a, _ref_nco(200_000, f_off, n0), rtol=0, atol=2.5e-7)
 
 
 @needs_c

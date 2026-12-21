@@ -62,7 +62,7 @@ def decim3(x, h, d0, n_out):
 
 
 def nco60(n, c, n0):
-    """complex64(cos(c * ((n0 + k) % 60e6)), sin(...)) for k < n (bit-identical to the numpy form)."""
+    """complex64(cos(c * ((n0 + k) % 60e6)), sin(...)) for k < n (the numpy form to float32 rounding)."""
     out = np.empty(n, np.complex64)
     lib.nco60_c64(n, float(c), int(n0), _f32p(out))
     return out

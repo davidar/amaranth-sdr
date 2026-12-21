@@ -358,9 +358,9 @@ def channelise(x60, f_off_hz, n0=0, h=DECIM_H):
 def nco60(n, f_off_hz, n0=0):
     """exp(-2 pi i f_off (n0 + k) / 60 MHz) as complex64, k = 0..n-1 (phase index modulo 60 M samples).
 
-    Bit-identical to np.exp(-2j * np.pi * (f_off_hz / 60e6) * (n % 60000000)).astype(np.complex64), the form this
-    was written in, at half the cost: the argument is the same float64 product and exp(i theta) of a purely
-    imaginary argument is cos + i sin (checked over whole chunks, 20 Dec 2026)."""
+    Equal to np.exp(-2j * np.pi * (f_off_hz / 60e6) * (n % 60000000)).astype(np.complex64), the form this was
+    written in, to float32 rounding (bit-identical on some CPUs, not all: numpy's SIMD exp/cos/sin differ in the last
+    place), at half the cost: the argument is the same float64 product."""
     c = -2 * np.pi * (f_off_hz / 60e6)
     if _fast is not None and _fast.lib is not None:
         return _fast.nco60(n, c, n0)
