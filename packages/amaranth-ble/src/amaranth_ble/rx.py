@@ -50,6 +50,7 @@ class BleRx(wiring.Component):
             "data": Out(8), "stb": Out(1),
             "sof": Out(1), "eof": Out(1), "crc_ok": Out(1),
             "rssi": Out(16),
+            "abort": In(1),      # give up on the frame being received: back to sync search at once, no eof
         })
 
     def elaborate(self, platform):
@@ -257,4 +258,12 @@ class BleRx(wiring.Component):
                 m.d.sync += [crc.eq(crc >> 1), crc_cnt.eq(crc_cnt + 1), mism.eq(mism | mm)]
                 with m.If(crc_cnt == 23):
                     m.d.sync += [self.eof.eq(1), self.crc_ok.eq(~(mism | mm)), searching.eq(1)]
+
+        # abort: the caller gives up on the frame (e.g. a length check). Last, so it wins over anything above in the
+        # same clock. The ring, its write pointer and the sample phase run on untouched, so the correlator window
+        # keeps the true recent past (a reset would re-sync on stale samples); the next commit re-initialises the
+        # bit-level state. Ignored while searching.
+        with m.If(self.abort):
+            m.d.sync += [searching.eq(1), cand.eq(0)]
+
         return m
