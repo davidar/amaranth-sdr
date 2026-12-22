@@ -15,3 +15,6 @@ First release.
   delay primitives, frame search, loopback/PRBS checker for tap calibration, pin guard; board conventions as
   parameters (`chain_a_channel`, `taps`, `iodelay_group`, `sync_wait`); behaviour in docs/LVDS.md; golden netlist of
   `LvdsCore` 0.1.0 and a bounded equivalence check against it.
+- Fixed before release: the loop checker's chain-B guard rejected the word 0xFFFFFF, which the PRBS passes once per
+  period, so about one verify in six reported a false chain-B error on hardware. It now rejects 0, the stuck word, as
+  chain A does. Regression test `test_loopback_checker_all_ones_word_is_not_an_error`.

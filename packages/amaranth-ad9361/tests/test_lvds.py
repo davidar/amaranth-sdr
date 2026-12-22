@@ -202,6 +202,29 @@ def test_loopback_checker_clean():
     assert r2["a"] == r["a"] and r2["b"] == r["b"]                         # and none after
 
 
+def _prbs_back(w, n):
+    """n steps of prbs_next backwards (its feedback bit is the next word's bit 0)."""
+    for _ in range(n):
+        top = (w ^ (w >> 23) ^ (w >> 22) ^ (w >> 17)) & 1      # old bit 23 = new bit 0 ^ old bits 22, 21, 16
+        w = (w >> 1) | (top << 23)
+    return w
+
+
+def test_prbs_back_inverts_next():
+    w = 0x5A3C11
+    assert prbs_next(_prbs_back(w, 1)) == w and _prbs_back(prbs_next(w), 1) == w
+
+
+def test_loopback_checker_all_ones_word_is_not_an_error():
+    # The loop sequence passes 0xFFFFFF once per period; chain B carries it inverted, as 0. Both chains must take it as
+    # a good word (the old chain-B guard rejected it: ~16 % false chain-B errors per verify on hardware).
+    base = _loopback(LvdsCore(), CHK_LOOP)
+    core = LvdsCore(); core._prbs_init = _prbs_back(0xFFFFFF, 300)
+    r = _loopback(core, CHK_LOOP)
+    assert r["al"] == 1 and r["n"] > 300
+    assert r["a"] == base["a"] and r["b"] == base["b"]
+
+
 def test_loopback_checker_sees_each_chain():
     base = _loopback(LvdsCore(), CHK_LOOP)
     lane0_ch2 = 1 << 0                       # lane 0 bit 0 = Q1 = ch2 Q LSB-half -> chain A
