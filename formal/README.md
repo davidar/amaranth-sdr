@@ -8,7 +8,7 @@ The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`, 
 Cryptol); tests that need a missing tool are skipped, or fail if `FORMAL_REQUIRE_TOOLS` is set, as it is in CI.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (47 tests, ~5 min; 7 without saw)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (49 tests, ~5 min; 7 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -26,7 +26,7 @@ running beside them.
 | crc16_byte | `amaranth_ieee802154.rx.crc16_byte` (flattened XOR map) == `crcByte` of the Cryptol specification `packages/amaranth-ieee802154/spec/Fcs.md` | all states x all bytes | smtbmc z3 | 1.2 s | PROVED |
 | premix | `Premix(-1)`: every output sample == `mix` of the Cryptol specification `packages/amaranth-dsp/spec/Premix.md` (table, both products, sums, floor to 16 bits), 3 clocks after its input | any samples, any strobe pattern | smtbmc yices | 0.4 s | PROVED |
 | nco_table | `TunableDdc`'s oscillator (phase accumulator, quarter-wave table RAM, choice by quarter): the cosine and sine of every sample == `oscillator` of the Cryptol specification `packages/amaranth-dsp/spec/Nco.md` | any strobe pattern, any increment | smtbmc yices | 4 s | PROVED |
-| blerx_link | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24 == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`), whose invariant `valid` holds | any bits, any timing | smtbmc z3, k=4 | 0.7 s | PROVED |
+| blerx_link | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24, `abort` == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`), whose invariant `valid` holds | any bits, any timing, any abort | smtbmc z3, k=4 | 0.7 s | PROVED |
 | blerx_budget27 | `BleRx` schedule: strobes >= 27 clocks apart never hit a running CORDIC, never restart the correlator, never overwrite the sample before the correlator's tag capture | any input | abc pdr | 2.8 s | PROVED (26 clocks: FAIL, the budget is exactly 27) |
 | fft12_ctrl, fft30_ctrl | `Fft(N)` stb/sof pipeline == a delay-line model | any stb pattern, on-grid sof | abc pdr | 25 s / 15 min | PROVED |
 | fft12_anysof43 / 44 | `Fft(12)`: sof_out right again R strobes after an off-grid sof_in | any sof | abc bmc3 | 1.6 s / 25 min | FAIL (43) / bounded 61 (44) |
@@ -69,7 +69,10 @@ function, on the reference's registers starting at zero.
 
 `test_formal.py` also checks each specification against the package's Python model (`amaranth_ble.model`'s
 framing, which was checked on air; `crc16`; `log_encode_np`), runs the specifications' own properties, checks
-mutants of each that must fail, and that the read-back check notices a tampered circuit.
+mutants of each that must fail, and that the read-back check notices a tampered circuit. The `blerx_link` mutants
+must also fail at the claim their change breaks (a wrong CRC polynomial at the CRC register, an ignored `abort` at
+`searching`, and so on), so a free input the specification does not model cannot make them fail for the wrong
+reason.
 
 Two proofs, `premix` and `halfband_b*`, claim the output in two steps (a table lookup or a sum, then the arithmetic
 on it), because no solver matched the gateware's multipliers against the specification's in one step. Two things

@@ -7,6 +7,7 @@ must FAIL, so a vacuous harness cannot pass silently.
 The expensive ones (fft30_ctrl ~15 min, halfband widths other than 16, the off-grid sof bounds) run
 with `python -m formal.proofs NAME`; README.md has their times.
 """
+import re
 from pathlib import Path
 
 import pytest
@@ -217,22 +218,32 @@ def test_blerx_budget_is_tight(tmp_path):
     assert r.status == "FAIL", r.status
 
 
+# Each mutant with the claim it must break: the test checks that the failed assertion is that one, so a mutant
+# cannot pass for an unrelated reason (a free input the specification does not model, say).
 LINK_MUTANTS = {
-    "crc_polynomial": ("x^^6 + x^^4", "x^^6 + x^^5"),
-    "whitening_tap": ("then 0b0010001", "then 0b0100001"),
-    "length_rule": ("nbyte' == 2 + zext length'", "nbyte' == 3 + zext length'"),
-    "bit_order": ("(zext [bit]) << s.nbit", "(zext [bit]) << (7 - s.nbit)"),
+    "crc_polynomial": (("x^^6 + x^^4", "x^^6 + x^^5"), "h_crc == rev24(s_crc)"),
+    "whitening_tap": (("then 0b0010001", "then 0b0100001"), "h_wl == s_lfsr"),
+    "length_rule": (("nbyte' == 2 + zext length'", "nbyte' == 3 + zext length'"), "s_ok"),
+    "bit_order": (("(zext [bit]) << s.nbit", "(zext [bit]) << (7 - s.nbit)"), "s_part"),
+    "abort_ignored": (("if i.abort /\\ s''.inFrame then", "if False then"), "searching == !(sof | s_inf)"),
+    "abort_reports_end": (("({ s'' | inFrame = False }, e)", "({ s'' | inFrame = False }, { e | endValid = True })"),
+                          "eof == s_end_v"),
 }
 
 
 @needs_saw
 @pytest.mark.parametrize("name", LINK_MUTANTS)
 def test_mutant_blerx_link(name, tmp_path):
-    """The Cryptol specification with one thing changed: BleRx must no longer match it."""
-    ils, d, v = _blerx_link(replace=LINK_MUTANTS[name])
+    """The Cryptol specification with one thing changed: BleRx must no longer match it, at the expected claim."""
+    replace, claim = LINK_MUTANTS[name]
+    ils, d, v = _blerx_link(replace=replace)
     r = sby.run("link_" + name, ils, "blerx_link.sv", "blerx_link", mode="bmc", engine="smtbmc z3", depth=40,
                 defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
     assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+    lines = (sby.PROPS / "blerx_link.sv").read_text().splitlines()
+    where = re.findall(r"[Aa]ssert[^\n]*?blerx_link\.sv:(\d+)\.(\d+)-\d+\.(\d+)", r.tail)   # sby's summary or engine line
+    failed = {lines[int(n) - 1][int(c0) - 1:int(c1)] for n, c0, c1 in where}
+    assert any(claim in f for f in failed), f"mutant {name} failed {failed}, expected the claim {claim!r}"
 
 
 @needs_saw

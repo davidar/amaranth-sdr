@@ -22,6 +22,15 @@ HERE = Path(__file__).resolve().parent
 warnings.filterwarnings("ignore", message=".*created but never used")
 
 
+def _scratch(prefix):
+    """A fresh temporary directory for a proof's inputs (reference circuits, prepared netlists), removed when the
+    process exits: the paths are handed on to sby.run, so it must outlive the build function that made it."""
+    import atexit, shutil, tempfile
+    d = tempfile.mkdtemp(prefix=prefix)
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    return d
+
+
 @dataclass
 class Proof:
     name: str
@@ -67,7 +76,6 @@ FCS = HERE.parent / "packages" / "amaranth-ieee802154" / "spec" / "Fcs.md"
 
 def _logenc(w, replace=None):
     def b():
-        import tempfile
         from . import cryptol
         from amaranth import Elaboratable, Module, Signal
         from amaranth_dsp.logenc import log_encode
@@ -83,7 +91,7 @@ def _logenc(w, replace=None):
         le = Le()
         from amaranth.back import rtlil
         ref = cryptol.function_circuit(LOGENC, f"\\(v : [{w}]) -> logEncode (zext v)", "logenc_ref",
-                                       tempfile.mkdtemp(prefix="logenc-"), replace=replace)
+                                       _scratch("logenc-"), replace=replace)
         return {"le": rtlil.convert(le, name="le", ports=[le.v, le.code])}, dict(W=w), (ref,)
     return b
 
@@ -91,7 +99,6 @@ def _logenc(w, replace=None):
 def _blerx_cut():
     """BleRx as RTLIL with its demodulator front end cut away (the sliced bit and the sync decision become free
     inputs bv_i, braw_i, dec_i, ok1_i, gt_i) and its bit-level registers brought out as *_o."""
-    import tempfile
     from amaranth_ble.rx import BleRx
     il = sby.amaranth_il(BleRx(), "blerx")
     cut = ["bv", "braw", "dec", "ok1", "gt"]
@@ -99,7 +106,7 @@ def _blerx_cut():
     script = (f"expose -cut {' '.join('w:' + c for c in cut)}\nexpose {' '.join('w:' + o for o in obs)}\n"
               + "cd blerx\n" + "".join(f"rename {c}.i {c}_i\n" for c in cut)
               + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n")
-    return sby.yosys_prep(il, "blerx", script, tempfile.mkdtemp(prefix="blerx-prep-"))
+    return sby.yosys_prep(il, "blerx", script, _scratch("blerx-prep-"))
 
 
 BLE_LINK = HERE.parent / "packages" / "amaranth-ble" / "spec" / "Link.md"
@@ -108,9 +115,8 @@ BLE_LINK = HERE.parent / "packages" / "amaranth-ble" / "spec" / "Link.md"
 def _blerx_link(replace=None):
     """BleRx with its front end cut, and the reference: `tick` of the Cryptol specification Link.md as a circuit.
     `replace=(old, new)` builds the reference from the specification with that text changed (a mutant)."""
-    import tempfile
     from . import cryptol
-    ref = cryptol.step_circuit(BLE_LINK, "tick", "ble_ref", tempfile.mkdtemp(prefix="ble-link-"),
+    ref = cryptol.step_circuit(BLE_LINK, "tick", "ble_ref", _scratch("ble-link-"),
                                invariant="valid", replace=replace)
     return {"blerx": _blerx_cut()}, {}, (ref,)
 
@@ -120,10 +126,9 @@ HALFBAND = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Halfband.md"
 
 def _halfband(bits, replace=None):
     def b():
-        import tempfile
         from . import cryptol
         from amaranth_dsp.interp import Halfband2
-        work = Path(tempfile.mkdtemp(prefix="halfband-prep-"))
+        work = Path(_scratch("halfband-prep-"))
         cryptol._stage(HALFBAND, work / "spec", replace)
         spec = work / "spec" / HALFBAND.name               # the specification, or the mutant of it
         # `weighted` in the shape of the gateware, one multiplier per weight; proved equal to the specification's
@@ -146,7 +151,6 @@ def _halfband(bits, replace=None):
 
 
 def _crc16(replace=None):
-    import tempfile
     from . import cryptol
     from amaranth import Elaboratable, Module, Signal
     from amaranth.back import rtlil
@@ -161,7 +165,7 @@ def _crc16(replace=None):
             m.d.comb += self.nxt.eq(crc16_byte(self.crc, self.data))
             return m
     c = C16()
-    ref = cryptol.function_circuit(FCS, "crcByte", "crc_ref", tempfile.mkdtemp(prefix="crc16-"), replace=replace)
+    ref = cryptol.function_circuit(FCS, "crcByte", "crc_ref", _scratch("crc16-"), replace=replace)
     return {"c16": rtlil.convert(c, name="c16", ports=[c.crc, c.data, c.nxt])}, {}, (ref,)
 
 
@@ -169,12 +173,11 @@ NCO = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Nco.md"
 
 
 def _nco(replace=None):
-    import tempfile
     from . import cryptol
     from amaranth_dsp import tunable_ddc as T
     il = sby.amaranth_il(T.TunableDdc(), "tddc")
     obs = ["sin1", "cos1", "v1", "acc", "inc_r", "quad0", "v0"]
-    work = Path(tempfile.mkdtemp(prefix="nco-prep-"))
+    work = Path(_scratch("nco-prep-"))
     il = sby.yosys_prep(il, "tddc", "memory -nomap\nmemory_map\nopt -fast\n"
                         + f"expose {' '.join('w:' + o for o in obs)}\ncd tddc\n"
                         + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", work)
@@ -186,12 +189,11 @@ PREMIX = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Premix.md"
 
 
 def _premix(replace=None):
-    import tempfile
     from . import cryptol
     from amaranth_dsp.premix import Premix
     il = sby.amaranth_il(Premix(-1), "pm")
     obs = ["idx", "c0", "s0", "i0", "q0", "v0"]
-    work = Path(tempfile.mkdtemp(prefix="premix-prep-"))
+    work = Path(_scratch("premix-prep-"))
     il = sby.yosys_prep(il, "pm", f"expose {' '.join('w:' + o for o in obs)}\ncd pm\n"
                         + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", work)
     refs = (cryptol.step_circuit(PREMIX, "tick", "premix_ref", work / "tick", invariant="inTable", replace=replace),
@@ -205,12 +207,11 @@ def _premix(replace=None):
 
 def _blerx_budget(space):
     def b():
-        import tempfile
         from amaranth_ble.rx import BleRx
         il = sby.amaranth_il(BleRx(), "blerx")
         obs = ["crun", "run", "swr1", "swr", "lastE"]
         il = sby.yosys_prep(il, "blerx", f"expose {' '.join('w:' + o for o in obs)}\ncd blerx\n"
-                            + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", tempfile.mkdtemp(prefix="bud-"))
+                            + "".join(f"rename {o} {o}_o\n" for o in obs) + "cd\n", _scratch("bud-"))
         return {"blerx": il}, dict(SPACE=space)
     return b
 

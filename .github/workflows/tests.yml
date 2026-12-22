@@ -49,6 +49,8 @@ jobs:
     env:
       OSS_CAD_SUITE: https://github.com/YosysHQ/oss-cad-suite-build/releases/download/2026-12-21/oss-cad-suite-linux-x64-20261221.tgz
       SAW: https://github.com/GaloisInc/saw-script/releases/download/v1.6/saw-1.6-ubuntu-24.04-X64-with-solvers.tar.gz
+      OSS_CAD_SUITE_SHA256: 1b4061d7cb9ee4ead1d36df36a153a7f4dbbd34a7ae9bc460a7009bb51c0bdb2
+      SAW_SHA256: 0b25c8b32db8b4a7ec32d6700024af60bb2a0398ee350b630dd84ff377c938f7
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -58,8 +60,13 @@ jobs:
       - name: Install the tools
         run: |
           mkdir -p "$HOME/tools/saw"
-          curl -fsSL "$OSS_CAD_SUITE" | tar xz -C "$HOME/tools"
-          curl -fsSL "$SAW" | tar xz -C "$HOME/tools/saw" --strip-components=1
+          curl -fsSL -o /tmp/oss-cad-suite.tgz "$OSS_CAD_SUITE"
+          curl -fsSL -o /tmp/saw.tgz "$SAW"
+          # the releases are pinned by hash as well as by name: a re-uploaded asset fails the job
+          printf '%s  %s\n' "$OSS_CAD_SUITE_SHA256" /tmp/oss-cad-suite.tgz "$SAW_SHA256" /tmp/saw.tgz | sha256sum -c -
+          tar xzf /tmp/oss-cad-suite.tgz -C "$HOME/tools"
+          tar xzf /tmp/saw.tgz -C "$HOME/tools/saw" --strip-components=1
+          rm /tmp/oss-cad-suite.tgz /tmp/saw.tgz
           # SAW first: its bundled solvers are the ones it was released with
           echo "$HOME/tools/saw/bin" >> "$GITHUB_PATH"
           echo "$HOME/tools/oss-cad-suite/bin" >> "$GITHUB_PATH"

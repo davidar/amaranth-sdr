@@ -144,7 +144,8 @@ A received bit is de-whitened, and is then one of:
    2 + length bytes.
 
 The length byte is taken as received: if it was corrupted, the packet ends in the wrong place and the CRC fails.
-Nothing ends a packet early, so a packet runs for at most 2 + 255 bytes and the CRC.
+Nothing in the bits ends a packet early (only the user can, with `abort` below), so a packet runs for at most
+2 + 255 bytes and the CRC.
 
 ```cryptol
 receiveBit : Receiver -> Bit -> (Receiver, Event)
@@ -177,16 +178,25 @@ what the demodulator presents on one clock:
 
 - `start`: the access address was found; `channel` and `crcInit` apply to the packet now beginning.
 - `bitValid`: `airBit` is the next bit of the packet, still whitened.
+- `abort`: the receiver's user gives up on the packet, for instance because its length byte is out of range
+  for the link. The packet ends at the end of this clock, with no end event and no CRC verdict, and the
+  receiver goes back to waiting for a start. A byte or an end that this clock's bit completes is still reported:
+  the abort takes effect after it. Outside a packet `abort` does nothing.
 
-Both may be set on the same clock, and on most clocks neither is. The demodulator does not search for a packet
-while one is in progress, so `start` does not occur mid-packet.
+Any of them may be set on the same clock, and on most clocks none is. The demodulator does not search for a
+packet while one is in progress, so `start` does not occur mid-packet.
+
+`BleRx` behaves this way (`abort` in `amaranth_ble/rx.py`): it returns to sync search at once, and the next
+start sets up the bit-level state afresh. Its sample ring and timing run on untouched, so the search resumes on
+the true recent past of the signal.
 
 ```cryptol
-type Demod = { start : Bit, channel : [6], crcInit : Crc, bitValid : Bit, airBit : Bit }
+type Demod = { start : Bit, channel : [6], crcInit : Crc, bitValid : Bit, airBit : Bit, abort : Bit }
 
 tick : Receiver -> Demod -> (Receiver, Event)
-tick s i = if s'.inFrame /\ i.bitValid then receiveBit s' i.airBit else (s', nothing)
+tick s i = if i.abort /\ s''.inFrame then ({ s'' | inFrame = False }, e) else (s'', e)
   where s' = if i.start then begin i.channel i.crcInit else s
+        (s'', e) = if s'.inFrame /\ i.bitValid then receiveBit s' i.airBit else (s', nothing)
 ```
 
 ### Invariant
@@ -208,7 +218,8 @@ valid s = s.nbyte <= 257 /\ s.ncrc <= 24
 receive : {n} (fin n) => [6] -> Crc -> [n] -> [n]Event
 receive channel crcInit air = drop`{1} [ e | (_, e) <- steps ]
   where steps = [(begin channel crcInit, nothing)] #
-                [ tick s { start = False, channel = channel, crcInit = crcInit, bitValid = True, airBit = b }
+                [ tick s { start = False, channel = channel, crcInit = crcInit, bitValid = True, airBit = b
+                       , abort = False }
                 | (s, _) <- steps | b <- air ]
 ```
 

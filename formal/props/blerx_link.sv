@@ -3,10 +3,11 @@
 // The reference `ble_ref` is not written here: it is the specification's `tick`, turned into Verilog by SAW and
 // called once per clock (formal/cryptol.py: state registers s_*, the previous call's result o_*, and ok =
 // the specification's `valid` holds of the state). It is told what the receiver's front end said in this clock:
-// start = sof, and the sliced bit.
+// start = sof, the sliced bit, and the user's abort.
 // The demodulator front end is cut away (Yosys `expose -cut`): the decision inputs dec/ok1/gt and the
 // sliced bit bv/braw become free inputs, so the claims hold for ANY bit stream and ANY sync timing the
-// front end could produce (a sound over-approximation for these safety properties).
+// front end could produce (a sound over-approximation for these safety properties). The user's `abort` is free
+// as well (any clock, in a packet or not), and goes to the specification's `abort`.
 // Claims, every clock:
 //   - the specification's invariant `valid` holds (the length and CRC counters stay in bounds), and sof never
 //     comes inside a packet;
@@ -15,7 +16,7 @@
 //   - eof fires exactly when the specification ends the packet, with its verdict as crc_ok.
 // Configuration (access address, channel index, crc_init) is held constant (anyconst).
 module blerx_link (input clk);
-  (* anyseq *) reg dec_i, ok1_i, gt_i, bv_i, braw_i, stb_in;
+  (* anyseq *) reg dec_i, ok1_i, gt_i, bv_i, braw_i, stb_in, abort;
   (* anyseq *) reg [15:0] i_in, q_in;
   (* anyconst *) reg [31:0] aa; (* anyconst *) reg [5:0] chn; (* anyconst *) reg [23:0] ci;
   wire [7:0] data; wire stb, sof, eof, crc_ok; wire [15:0] rssi; wire searching, in_crc;
@@ -24,7 +25,7 @@ module blerx_link (input clk);
   wire [4:0] h_ccnt; wire h_mism;
   blerx dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .stb_in(stb_in), .access_address(aa),
     .channel_index(chn), .crc_init(ci), .data(data), .stb(stb), .sof(sof), .eof(eof), .crc_ok(crc_ok),
-    .rssi(rssi), .dec_i(dec_i), .ok1_i(ok1_i), .gt_i(gt_i), .bv_i(bv_i), .braw_i(braw_i),
+    .rssi(rssi), .abort(abort), .dec_i(dec_i), .ok1_i(ok1_i), .gt_i(gt_i), .bv_i(bv_i), .braw_i(braw_i),
     .searching_o(searching), .in_crc_o(in_crc), .crc_o(h_crc), .wl_o(h_wl), .sr_o(h_sr), .bitcnt_o(h_bit),
     .bytecnt_o(h_byte), .length_o(h_len), .crc_cnt_o(h_ccnt), .mism_o(h_mism));
   reg [3:0] t = 0;
@@ -35,7 +36,7 @@ module blerx_link (input clk);
   wire s_ok, s_inf, s_in_crc, s_mism, s_byte_v, s_end_v, s_crc_ok;
   wire [6:0] s_lfsr; wire [23:0] s_crc; wire [7:0] s_part, s_len, s_byte; wire [2:0] s_nbit; wire [8:0] s_nbyte;
   wire [4:0] s_ncrc;
-  ble_ref spec (.clk(clk), .i_start(sof), .i_channel(chn), .i_crcInit(ci), .i_bitValid(bv_i), .i_airBit(braw_i),
+  ble_ref spec (.clk(clk), .i_start(sof), .i_channel(chn), .i_crcInit(ci), .i_bitValid(bv_i), .i_airBit(braw_i), .i_abort(abort),
     .s_inFrame(s_inf), .s_lfsr(s_lfsr), .s_crc(s_crc), .s_byte(s_part), .s_nbit(s_nbit), .s_nbyte(s_nbyte),
     .s_length(s_len), .s_inCrc(s_in_crc), .s_ncrc(s_ncrc), .s_mismatch(s_mism),
     .o_byteValid(s_byte_v), .o_byte(s_byte), .o_endValid(s_end_v), .o_crcOk(s_crc_ok), .ok(s_ok));
