@@ -31,7 +31,9 @@ packages live here, each installable on its own:
   with a pin guard that keeps the transmit pads high-impedance until enabled and checks them while running) and in
   LVDS mode (2R2T on SERDES with per-lane delay taps, automatic frame search, and a loopback/PRBS checker for tap
   calibration). Implemented from the written specs in its docs; bounded equivalence checks against frozen golden
-  netlists ship with it. Independent of the other packages.
+  netlists ship with it. Also transmit-side blocks: rate selection with interpolation, a transmit watchdog (length,
+  starvation, duty) and a host-liveness watchdog. Independent of the other packages, except that the rate selector
+  uses amaranth-dsp's interpolators (an optional dependency).
 - **[amaranth-wifi](packages/amaranth-wifi)**: IEEE 802.11 PHY blocks. An OFDM channel-state (CSI) receiver, a
   streaming OFDM receiver (all eight legacy rates, end strobe in time for a SIFS acknowledgement) and a DSSS 1/2 Mbit/s
   receiver and transmitter for an access point, an OFDM modulator with beacon timestamp insertion, and a block that
@@ -69,7 +71,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 78 tests, about 1 minute
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 80, about 2 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)
-(cd packages/amaranth-ad9361 && python -m pytest -q)                     # 31 tests, seconds (needs yosys for the equivalence check)
+(cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```

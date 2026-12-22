@@ -11,6 +11,11 @@ for Xilinx 7-series FPGAs, in both of the chip's interface modes:
   automatic frame search, and a checker for the chip's loopback and test patterns so that the host can calibrate the
   taps. See "LVDS variant" below.
 
+Beside the data port, `amaranth_ad9361.tx` has three transmit-side blocks that work with either mode: `TxRate`
+(host samples at a lower rate, interpolated to the DAC rate), `IqGuard` (a watchdog that cuts a streamed transmit
+path's over-long or starved bursts and caps its duty) and `HostWdt` (a latched host-liveness watchdog). See
+"Transmit-side blocks" below.
+
 | Module | Block | What it does |
 |---|---|---|
 | `amaranth_ad9361.cmos` | `Ad9361Cmos` | `amaranth.lib.wiring.Component`: pad inputs, transmit pads as `IOPort`s, receive and transmit sample streams in a `radio` clock domain it drives, pin-guard controls and readbacks |
@@ -20,6 +25,9 @@ for Xilinx 7-series FPGAs, in both of the chip's interface modes:
 | `amaranth_ad9361.lvds` | `Ad9361Lvds` | Component: receive pairs in, transmit pairs as `IOPort`s, receive and transmit sample streams in a `radio` domain it drives, status, checker, delay-tap and pin-guard interfaces |
 | | `LvdsXilinx7` | The same with flat Verilog-style ports (`generate()` writes it) |
 | | `LvdsCore` | Every register of the block, without primitives: the unit the equivalence check covers |
+| `amaranth_ad9361.tx` | `TxRate` | A transmit sample stream at one of several host rates, interpolated to one DAC sample per radio clock, with a keying tail (needs amaranth-dsp) |
+| | `IqGuard` | Watchdog and duty ceiling for a streamed transmit path: cuts long key-downs and starved bursts |
+| | `HostWdt` | Host-liveness watchdog: trips after a silent interval, latched until re-armed |
 
 The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
 interface from the AD9361 documentation and an internal behavioural specification, summarised in
@@ -34,7 +42,7 @@ is simulated and checked, not yet run on hardware); LVDS running on hardware in 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-ad9361
 pip install -e ".[test]"
-python -m pytest -q                    # unit tests + a short equivalence check against the 0.1.0 golden (needs yosys)
+python -m pytest -q                    # unit tests + short equivalence checks against the 0.1.0 goldens (needs yosys)
 python -m pytest -q -m slow            # the depth-40 equivalence check (about 3 minutes)
 ```
 
@@ -149,6 +157,42 @@ live over-the-air traffic at the same time.
 Not included in the LVDS variant: one-channel (1R1T) operation (the frame search never aligns to 1R1T framing; see
 docs/LVDS.md 5.5), transmitting two independent channels, polarity correction (set the chip's LVDS invert registers),
 and non-Xilinx primitives.
+
+## Transmit-side blocks
+
+`amaranth_ad9361.tx` ([docs/TX.md](docs/TX.md)) holds three blocks that sit between the host's samples and the data
+port's transmit input:
+
+- `TxRate(rates=(1, 4, 8, 16, 30, 60), tail_clocks=4095, in_bits=16, out_bits=12, domain="radio")`: one
+  `amaranth_dsp.interp.Interp` per ratio, picked by `sel`; the source advances on `adv`; `dac_i`/`dac_q`, `use` (this
+  path drives the DAC) and `active` (key the transmitter: the burst plus `tail_clocks`). Install the `tx` extra or
+  amaranth-dsp for it.
+- `IqGuard(len_shift=16, idle_shift=12, hold_clocks=2**20, window_log2=30, len_default=256, idle_default=64,
+  len_bits=12, idle_bits=8)`: inputs `busy`, `starved`, `chain`, `len_lim`, `idle_lim`; output `hold` (with `cut`,
+  `duty_block` and one-clock events). A key-down longer than the burst limit, a burst starved longer than the
+  starvation limit, or more than half of an aligned window on air raises `hold`; a cut lasts at least `hold_clocks`
+  and until the burst is down. There is no off switch.
+- `HostWdt(unit_log2=20, timeout_bits=16, count_bits=8)`: `timeout` (0 = off), `feed`, `load`; `tripped` is set
+  exactly `timeout` x 2**`unit_log2` clocks after the last feed or load and stays set until the next load.
+  `hostwdt_units(seconds, clk_hz)` computes the timeout.
+
+```python
+from amaranth.hdl import DomainRenamer
+from amaranth_ad9361.tx import IqGuard, TxRate
+
+# `player` stands for your sample source (timed bursts from the host); dac_use / tx_key go to the DAC mux and
+# the transmit enable
+m.submodules.rate = rate = TxRate()                                    # "radio" domain
+m.submodules.guard = guard = DomainRenamer({"sync": "radio"})(IqGuard())
+m.d.comb += [rate.tx_i.eq(player.i), rate.tx_q.eq(player.q), rate.tx_stb.eq(player.stb),
+             rate.tx_active.eq(player.active), player.next.eq(rate.adv),
+             guard.busy.eq(player.active), guard.starved.eq(player.starved), guard.chain.eq(rate.active),
+             player.flush.eq(guard.hold),
+             dac_use.eq(rate.use & ~guard.hold), tx_key.eq(rate.active & ~guard.hold)]
+```
+
+IqGuard and HostWdt are safety nets, not proofs of safe transmission: they only raise a signal, and each transmit
+path must be gated by it. docs/TX.md states exactly what each one guarantees and what it does not.
 
 ## Not included
 

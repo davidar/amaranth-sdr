@@ -1,6 +1,6 @@
 # How amaranth-ad9361 was checked
 
-The CMOS interface first, then the LVDS interface (last sections).
+The CMOS interface first, then the LVDS interface, then the transmit-side blocks (last sections).
 
 ## Specification
 
@@ -84,3 +84,15 @@ docs/LVDS.md states the same behaviour. Checks:
 Not covered for LVDS: the primitives' behaviour itself (taken from UG471; checks 1 to 3 used Xilinx's simulation
 models), non-default parameter values beyond the unit tests (the golden and the hardware run use the defaults), and
 any mode other than 2R2T.
+
+## Transmit-side blocks (`amaranth_ad9361.tx`)
+
+`TxRate`, `IqGuard` and `HostWdt` are checked by unit tests of the timing docs/TX.md states (to the clock edge) and by
+bounded equivalence of `IqGuard` and `HostWdt` against their 0.1.0 goldens, generated with small parameters so that
+every behaviour falls inside the bound (depth 40 by default, 80 with `-m slow`, with a negative control each). The
+list of checks, the hardware record and what is not covered are in docs/TX.md section 5.
+
+| check | where | needs |
+|---|---|---|
+| unit tests of `HostWdt`, `IqGuard`, `TxRate` and `hostwdt_units` | `tests/test_tx.py` | Python, Amaranth (amaranth-dsp for `TxRate`) |
+| bounded equivalence of `IqGuard` and `HostWdt` against their 0.1.0 goldens, plus negative controls | `tests/test_equiv_tx.py`, `tests/equiv.sh` | Yosys |

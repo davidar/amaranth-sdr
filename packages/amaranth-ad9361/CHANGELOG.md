@@ -15,6 +15,11 @@ First release.
   delay primitives, frame search, loopback/PRBS checker for tap calibration, pin guard; board conventions as
   parameters (`chain_a_channel`, `taps`, `iodelay_group`, `sync_wait`); behaviour in docs/LVDS.md; golden netlist of
   `LvdsCore` 0.1.0 and a bounded equivalence check against it.
+- `amaranth_ad9361.tx`: `TxRate` (a host sample stream at one of several rates, interpolated to the DAC rate, with
+  a tail that keeps the transmitter keyed while the filters ring out; uses amaranth-dsp, the optional `tx` extra),
+  `IqGuard` (a streamed transmit path's watchdog: length, starvation and duty limits, no off switch) and `HostWdt`
+  (a latched host-liveness watchdog) with `hostwdt_units()`; behaviour, guarantees and limits in docs/TX.md;
+  golden netlists of `IqGuard` and `HostWdt` 0.1.0 (small parameters) with bounded equivalence checks.
 - Fixed before release: the loop checker's chain-B guard rejected the word 0xFFFFFF, which the PRBS passes once per
   period, so about one verify in six reported a false chain-B error on hardware. It now rejects 0, the stuck word, as
   chain A does. Regression test `test_loopback_checker_all_ones_word_is_not_an_error`.

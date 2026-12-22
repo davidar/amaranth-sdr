@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amaranth-ad9361"
 version = "0.1.0"
-description = "Amaranth HDL data-port interface for the Analog Devices AD9361/AD9363/AD9364 transceivers (CMOS and LVDS modes)"
+description = "Amaranth HDL data-port interface for the Analog Devices AD9361/AD9363/AD9364 transceivers (CMOS and LVDS modes), with transmit-side rate selection and watchdogs"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -25,6 +25,7 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+tx = ["amaranth-dsp>=0.1,<0.2"]          # amaranth_ad9361.tx.TxRate (its interpolators); nothing else needs it
 
 [tool.setuptools.packages.find]
 where = ["src"]
