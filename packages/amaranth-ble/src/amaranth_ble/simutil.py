@@ -6,8 +6,10 @@ from .rx import BleRx
 from .tx import BleTx
 
 
-def run_rx(i, q, aa=0x8E89BED6, channel_index=37, crc_init=0x555555, spacing=30, dut=None, vcd=None):
+def run_rx(i, q, aa=0x8E89BED6, channel_index=37, crc_init=0x555555, spacing=30, dut=None, vcd=None, abort=()):
     """Feed int16 I/Q at one sample per `spacing` clocks; return packets like model.rx_model.
+
+    abort: input sample indices during which the `abort` input is held high (for that sample's whole period).
 
     Each packet: sof (input sample index current at the sof pulse), data, crc_ok, rssi, complete.
     """
@@ -25,6 +27,7 @@ def run_rx(i, q, aa=0x8E89BED6, channel_index=37, crc_init=0x555555, spacing=30,
         ctx.set(dut.crc_init, crc_init)
         for n in range(len(i)):
             ctx.set(dut.i_in, i[n]); ctx.set(dut.q_in, q[n]); ctx.set(dut.stb_in, 1)
+            ctx.set(dut.abort, n in abort)
             state["n"] = n
             await ctx.tick()
             ctx.set(dut.stb_in, 0)

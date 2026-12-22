@@ -56,6 +56,26 @@ def test_rx_back_to_back_and_data_channel():
     same_as_model(hw, M.rx_model(i, q, aa, ch, ci))
 
 
+def test_rx_abort_drops_the_frame_and_keeps_receiving():
+    """abort mid-frame: that frame ends with no eof (incomplete), the receiver is back in sync search at once and the
+    next frame 150 us later decodes exactly as without the abort; abort while searching does nothing."""
+    rng = np.random.default_rng(11)
+    aa, ch, ci = 0x50654E5D, 12, 0x6B3C1A
+    pdus = [M.make_pdu(rng, 20), M.make_pdu(rng, 9)]
+    x = np.concatenate([M.gfsk(M.frame_bits(pdus[0], aa, ch, ci), 60), np.zeros(150 * 60, complex),
+                        M.gfsk(M.frame_bits(pdus[1], aa, ch, ci), 60)])
+    i, q = M.channel(x, rng, ebn0_db=20, cfo_hz=15e3, level_dbfs=-15, lead=50, tail=20)
+    base = run_rx(i, q, aa=aa, channel_index=ch, crc_init=ci)
+    assert [h["data"] for h in base] == pdus
+    s0 = base[0]["sof"]
+    hw = run_rx(i, q, aa=aa, channel_index=ch, crc_init=ci, abort={s0 + 24, s0 + 25})
+    assert len(hw) == 2
+    assert not hw[0]["complete"] and len(hw[0]["data"]) < len(pdus[0])
+    assert hw[1] == base[1]
+    early = run_rx(i, q, aa=aa, channel_index=ch, crc_init=ci, abort=set(range(10, 40)))   # before any sync
+    assert early == base
+
+
 def test_rx_bad_crc_and_wrong_channel():
     rng = np.random.default_rng(9)
     pdu = M.make_pdu(rng, 5)

@@ -103,6 +103,7 @@ class LvdsCore(Elaboratable):
         _check_params(chain_a_channel, sync_wait=sync_wait)
         self.sync_wait = sync_wait
         self.chain_a_channel = chain_a_channel
+        self._prbs_init = 1      # loop generator start word; tests move it to reach rare words (all-ones) quickly
         for name, _, width in CORE_PORTS:
             # samples are two's complement; the bits are the same either way
             shape = signed(width) if name in _SIGNED else width
@@ -224,7 +225,7 @@ class LvdsCore(Elaboratable):
             m.d.lv_radio += self.slips.eq(self.slips + 1)
 
         # ---- transmit (6) ----------------------------------------------------------------------------------------
-        gen = Signal(24, name="gen", init=1)
+        gen = Signal(24, name="gen", init=self._prbs_init)
         is_loop = Signal(name="is_loop")
         m.d.comb += is_loop.eq(mode == CHK_LOOP)
         src2 = Signal(24, name="src2")
@@ -263,7 +264,8 @@ class LvdsCore(Elaboratable):
         ok_a = Signal(name="ok_a"); ok_b = Signal(name="ok_b")
         with m.If(is_loop):
             m.d.comb += [ok_a.eq((wa == _prbs_next_hw(pa)) & (wa != 0)),
-                         ok_b.eq((wb == _prbs_next_hw(pb)) & (wb != 0xFFFFFF))]
+                         ok_b.eq((wb == _prbs_next_hw(pb)) & (wb != 0))]   # wb is re-inverted: the
+                         # sequence itself, whose stuck word is 0 as on chain A (it passes all-ones once a period)
         with m.Else():
             m.d.comb += [ok_a.eq((Iar[0:8] == bitrev8(Qar[0:8])) & (Cat(Iar, Qar) != 0)),
                          ok_b.eq((Ibr[0:8] == bitrev8(Qbr[0:8])) & (Cat(Ibr, Qbr) != 0))]

@@ -6,6 +6,8 @@ First release, split out of a private SDR project.
 
 - `BleRx`: LE 1M GFSK receiver at 4 MS/s: vectoring CORDIC, symbol-integrated discriminator, preamble + access
   address correlator with DC estimate, dewhitening, CRC-24, RSSI; no multipliers.
+  An `abort` input gives up on the frame being received (no eof) and returns to sync search without disturbing the
+  sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte.
 - `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening, and a raw mode
   for other 1 Mbit/s GFSK framings.
 - `Csa2`: channel selection algorithm #2 as a multi-cycle FSM (17 clocks, at most 56 when remapping); Python
