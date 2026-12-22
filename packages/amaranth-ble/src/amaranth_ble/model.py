@@ -15,6 +15,7 @@ import math
 
 import numpy as np
 
+from amaranth_dsp import gfsk as _gfsk
 from amaranth_dsp.logenc import log_encode_np
 from scipy import signal
 
@@ -109,41 +110,19 @@ def make_pdu(rng, length, header0=None):
 # ---------------------------------------------------------------------------------------------
 
 
-def gauss_pulse(sps, bt=0.5, span=3, osr=32):
-    """Gaussian-filtered rectangular frequency pulse, truncated to `span` symbols and normalised to
-    unit area. Returned as per-sample areas, length span*sps; symbol's own interval is the middle third."""
-    n = span * sps * osr
-    t = (np.arange(n) + 0.5) / (sps * osr) - span / 2.0          # in symbols, centred on the pulse
-    sig = math.sqrt(math.log(2)) / (2 * math.pi * bt)
-    # rect(-1/2..1/2) convolved with a Gaussian of std sig: difference of two Gaussian CDFs
-    from scipy.special import erf
-    g = 0.5 * (erf((t + 0.5) / (sig * math.sqrt(2))) - erf((t - 0.5) / (sig * math.sqrt(2))))
-    g = g.reshape(span * sps, osr).sum(axis=1)
-    return g / g.sum()
+# The tables, the bit-exact model and the float generator are amaranth_dsp.gfsk's (BleTx's symbol engine is its
+# GfskMod); the names below are kept for callers of this module.
+gauss_pulse = _gfsk.gauss_pulse
 
 
 def tx_inc_rom(sps=SPS_TX, acc_bits=20, bt=0.5, h=0.5):
-    """Phase-increment ROM of the modulator: index = (pattern << log2) ... laid out [pattern][j].
-
-    pattern = b_prev | b_cur << 1 | b_next << 2; value = phase step (2*pi = 2**acc_bits) at sample j
-    of the current symbol.
-    """
-    p = gauss_pulse(sps, bt)
-    scale = (1 << acc_bits) * h / 2.0      # h*pi per symbol, in units of 2*pi = 2**acc_bits
-    rom = np.zeros((8, sps), dtype=np.int64)
-    for pat in range(8):
-        a_p = 2 * (pat & 1) - 1
-        a_c = 2 * ((pat >> 1) & 1) - 1
-        a_n = 2 * ((pat >> 2) & 1) - 1
-        for j in range(sps):
-            v = a_p * p[j + 2 * sps] + a_c * p[j + sps] + a_n * p[j]
-            rom[pat, j] = int(round(scale * v))
-    return rom
+    """Phase-increment ROM of the modulator (amaranth_dsp.gfsk.inc_rom): laid out [pattern][j], pattern =
+    b_prev | b_cur << 1 | b_next << 2; value = phase step (2*pi = 2**acc_bits) at sample j of the current symbol."""
+    return _gfsk.inc_rom(sps, acc_bits, bt, h)
 
 
 def tx_cos_table(phase_bits=10, amp=2047):
-    n = 1 << phase_bits
-    return [int(round(amp * math.cos(2 * math.pi * k / n))) for k in range(n)]
+    return _gfsk.cos_table(phase_bits, amp)
 
 
 def tx_model(bits, sps=SPS_TX, acc_bits=20, phase_bits=10, amp=2047):
@@ -152,33 +131,12 @@ def tx_model(bits, sps=SPS_TX, acc_bits=20, phase_bits=10, amp=2047):
     The symbol before the first bit is taken as its complement (continuing the alternation), and one
     pad symbol of 0 follows the last bit for the Gaussian tail; output covers len(bits) symbols.
     """
-    rom = tx_inc_rom(sps, acc_bits)
-    cos = tx_cos_table(phase_bits, amp)
-    n = 1 << phase_bits
-    seq = [bits[0] ^ 1] + list(bits) + [0]
-    acc = 0
-    out_i, out_q = [], []
-    for k in range(len(bits)):
-        pat = seq[k] | (seq[k + 1] << 1) | (seq[k + 2] << 2)
-        for j in range(sps):
-            acc = (acc + int(rom[pat, j])) & ((1 << acc_bits) - 1)
-            idx = acc >> (acc_bits - phase_bits)
-            out_i.append(cos[idx])
-            out_q.append(cos[(idx - n // 4) % n])          # sin(x) = cos(x - pi/2)
-    return np.array(out_i), np.array(out_q)
+    return _gfsk.gfsk_model(bits, sps=sps, acc_bits=acc_bits, phase_bits=phase_bits, amp=amp)
 
 
 def gfsk(bits, sps, bt=0.5, h=0.5):
     """Float GFSK baseband (unit amplitude), same pulse and edge convention as tx_model."""
-    p = gauss_pulse(sps, bt)
-    seq = np.array([bits[0] ^ 1] + list(bits) + [0]) * 2 - 1
-    up = np.zeros(len(seq) * sps)
-    up[::sps] = seq
-    # seq[k] starts at (k-1)*sps; its pulse spans one symbol either side, so output index o of the
-    # convolution is time o - 2*sps relative to the first bit.
-    f = np.convolve(up, p)[2 * sps:2 * sps + len(bits) * sps]
-    ph = np.cumsum(f) * math.pi * h
-    return np.exp(1j * ph)
+    return _gfsk.gfsk_float(bits, sps, bt, h)
 
 
 # ---------------------------------------------------------------------------------------------

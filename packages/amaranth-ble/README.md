@@ -9,10 +9,10 @@ runs stand for the gateware. Neither block uses a multiplier.
 |---|---|---|
 | [`spec/Link.md`](spec/Link.md) | | The link layer as a specification to read and run (literate Cryptol): whitening, CRC-24, packet layout, the receiver after sync. `BleRx` is formally proved against it (`formal/`, `blerx_link`) |
 | `amaranth_ble.rx` | `BleRx` | GFSK receiver: 4 MS/s complex in, dewhitened PDU bytes, CRC check, RSSI out |
-| `amaranth_ble.tx` | `BleTx` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added; raw mode |
+| `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
-| `amaranth_ble.simutil` | | simulator harnesses `run_rx`, `run_tx` |
+| `amaranth_ble.simutil` | | simulator harnesses `run_rx`, `run_tx`, `run_tx_frames` |
 | `amaranth_ble.synth_check` | | Verilog and a Yosys resource count: `python -m amaranth_ble.synth_check OUTDIR` |
 
 Provenance: extracted from a private SDR station project, where 29 of these receivers ran at once behind a
@@ -20,14 +20,14 @@ channeliser on an AD9361-based Kintex-7 FPGA board, with one modulator. Status: 
 bit-exact against the numpy models; on that hardware the blocks received advertising and connection traffic from
 commercial devices and carried a full link layer (details and limits under "Status and limitations"). Nothing has
 been measured against reference test equipment. Version 0.1.0, not on PyPI. Depends on
-[amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI.
+[amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI and for the modulator's symbol engine (`GfskMod`).
 
 ## Quick start
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-ble[test]"
-cd amaranth-ble && python -m pytest -q -m "not slow"     # 72 tests, under a minute
+cd amaranth-ble && python -m pytest -q -m "not slow"     # 78 tests, about 1 minute
 ```
 
 ```python
@@ -90,17 +90,19 @@ channel is decoded with them. The thresholds trade sensitivity for noise trigger
 | Port | Dir | Width | |
 |---|---|---|---|
 | `data`, `valid`, `ready`, `last` | in/in/out/in | 8, 1, 1, 1 | PDU bytes (header + payload); the first byte starts the packet |
-| `access_address`, `channel_index`, `crc_init` | in | 32, 6, 24 | as for `BleRx`, sampled with the first byte |
-| `raw`, `lead` | in | 1, 8 | sampled with the first byte; raw mode below |
+| `access_address`, `channel_index`, `crc_init` | in | 32, 6, 24 | as for `BleRx`; channel index and CRC init sampled as the packet starts, the access address read as its bits go out (hold it for the packet) |
 | `i`, `q` | out | s16 | constant envelope, amplitude 2047 (12 bits) |
 | `stb`, `busy` | out | 1 | `stb` every second clock while busy; `busy` from the first byte to the last sample |
 
 `ready` is high while the one-byte buffer is empty; each byte must arrive within one byte time (8 µs) of the
 previous, or the packet is closed early with the CRC of what was sent. No power ramp, and nothing before the
 preamble or after the CRC; the caller owns inter-frame spacing (for T_IFS, start the next packet 150 µs after the
-previous packet's end, less the radio's own latency). Raw mode: `lead` symbols (≥ 2) of unmodulated carrier, then
-the bytes exactly as given, LSB first, with no preamble, address, whitening or CRC, for other 1 Mbit/s GFSK
-framings.
+previous packet's end, less the radio's own latency).
+
+`BleTx` is a `BleFramer` in front of an `amaranth_dsp.gfsk.GfskMod` at its defaults. `BleFramer` alone is the BLE
+framing (preamble, access address, whitening, CRC-24) as a symbol stream with `GfskMod`'s handshake: `sym_bit`,
+`sym_last` out, `sym_take` in, and `pending` / `begin` / `done` to start and end each packet. Use it to put BLE
+packets and other framings through one modulator, with whatever symbol rate and deviation options the `GfskMod` has.
 
 ### `Csa2()`
 
@@ -153,13 +155,15 @@ inside a complete design.
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 74 tests, about 80 s
-python -m pytest -q -m "not slow"   # 72 tests, about 40 s
+python -m pytest -q                 # from this directory: 80 tests, about 2 minutes
+python -m pytest -q -m "not slow"   # 78 tests, about 1 minute
 ```
 
 The two `slow` tests run the receiver gateware on a 255-byte PDU and on noise. Every receiver test checks the
 gateware's packets against `rx_model` exactly (bytes, CRC flag, RSSI, sync position); the modulator is checked
-sample for sample against `tx_model`, and `tx_model` against a floating-point GFSK reference.
+sample for sample against `tx_model`, and `tx_model` against a floating-point GFSK reference. `test_tx_golden.py`
+holds `BleTx` to clock-by-clock traces (ready, busy, every sample) of the version before its symbol engine moved to
+`amaranth_dsp.gfsk` and the framing became `BleFramer`.
 
 The constants are checked against the Bluetooth Core Specification (v5.x, Vol 6): the CRC and whitening shift
 registers of Part B 3.1.1 and 3.2, transcribed position by position, for several CRCInit values and all 40

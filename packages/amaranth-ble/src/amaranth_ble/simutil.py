@@ -99,3 +99,49 @@ def run_tx(pdu, aa=0x8E89BED6, channel_index=37, crc_init=0x555555, gap=0, dut=N
     sim.add_testbench(watch)
     sim.run()
     return np.array(out_i), np.array(out_q), np.diff(strobe_t)
+
+
+def run_tx_frames(dut, frames, max_clocks=2_000_000):
+    """Clock-by-clock trace of BleTx over a sequence of frames, each fed as soon as the last one's bytes are taken.
+
+    frames: dicts with `payload` (bytes) and optionally aa, ch, ci (default the advertising values), gap (idle clocks
+    after each byte), and any other input port of `dut` by name (a wrapper's extra settings). Returns a dict of int
+    arrays, one entry per clock from the first: ready, busy, stb, i, q. Ends 400 clocks after `busy` falls with every
+    byte fed.
+    """
+    sim = Simulator(dut)
+    sim.add_clock(8e-9)
+    rec = []
+    state = {"fed": False}
+
+    async def feed(ctx):
+        for f in frames:
+            ctx.set(dut.access_address, f.get("aa", 0x8E89BED6)); ctx.set(dut.channel_index, f.get("ch", 37))
+            ctx.set(dut.crc_init, f.get("ci", 0x555555))
+            for k, v in f.items():
+                if k not in ("payload", "gap", "aa", "ch", "ci"):
+                    ctx.set(getattr(dut, k), v)
+            p = f["payload"]
+            for n, b in enumerate(p):
+                ctx.set(dut.data, b); ctx.set(dut.valid, 1); ctx.set(dut.last, int(n == len(p) - 1))
+                await ctx.tick().until(dut.ready)
+                ctx.set(dut.valid, 0)
+                if f.get("gap"):
+                    await ctx.tick().repeat(f["gap"])
+        state["fed"] = True
+
+    async def watch(ctx):
+        t = 0
+        idle = 0
+        async for _c, _r, rdy, busy, stb, i, q in ctx.tick().sample(dut.ready, dut.busy, dut.stb, dut.i, dut.q):
+            rec.append((rdy, busy, stb, i, q))
+            t += 1
+            idle = idle + 1 if (state["fed"] and not busy) else 0
+            if idle > 400 or t > max_clocks:
+                return
+
+    sim.add_testbench(feed, background=True)
+    sim.add_testbench(watch)
+    sim.run()
+    a = np.array(rec, dtype=np.int64).reshape(-1, 5)
+    return {k: a[:, n] for n, k in enumerate(("ready", "busy", "stb", "i", "q"))}

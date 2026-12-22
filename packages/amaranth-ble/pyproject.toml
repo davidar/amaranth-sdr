@@ -13,7 +13,7 @@ authors = [{ name = "David A Roberts" }]
 requires-python = ">=3.11"
 dependencies = [
     "amaranth[builtin-yosys]>=0.5,<0.6",     # builtin-yosys: Verilog/RTLIL export without a system Yosys
-    "amaranth-dsp>=0.1,<0.2",
+    "amaranth-dsp>=0.1,<0.2",                # needs amaranth_dsp.gfsk (GfskMod): same 0.1.0 release, from one repo
     "numpy",
     "scipy",
 ]

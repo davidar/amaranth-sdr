@@ -9,8 +9,13 @@ First release, split out of a private SDR project.
   An `abort` input gives up on the frame being received (no eof after that clock) and returns to sync search without disturbing the
   sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte. It is ignored while
   searching, including in the clock that commits a sync (where it used to leave a sof with no frame behind).
-- `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening, and a raw mode
-  for other 1 Mbit/s GFSK framings.
+- `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening: a `BleFramer` in
+  front of `amaranth_dsp.gfsk.GfskMod` (the symbol engine moved there and was made generic; output unchanged clock
+  for clock, held by golden traces of the earlier code).
+- `BleFramer`: the BLE framing alone (preamble, access address, whitening, CRC-24) as a symbol stream with
+  `GfskMod`'s handshake, so BLE packets and other framings can share one modulator.
+- Removed before release: `BleTx`'s `raw` and `lead` ports (a raw mode for other GFSK framings: carrier lead, then
+  bare bytes). Non-BLE framings belong in front of a `GfskMod`, beside a `BleFramer`, not inside `BleTx`.
 - `Csa2`: channel selection algorithm #2 as a multi-cycle FSM (17 clocks, at most 56 when remapping); Python
   references for algorithms #1 and #2.
 - numpy golden models (`rx_model`, `tx_model`, framing, channel emulation) and simulator harnesses.

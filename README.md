@@ -9,7 +9,8 @@ packages live here, each installable on its own:
   whole-MHz pre-mixer, a 2x oversampled polyphase filter bank and a prime-factor streaming FFT (one sample per
   clock, any size made of 2, 3, 4 and 5). With the LO at 2429 MHz it puts all eleven IEEE 802.15.4 channels 11-21
   and 29 Bluetooth LE channels on bin centres of two banks (12 x 5 MHz, 30 x 2 MHz) at about a fifth of the
-  multipliers of one down-converter per channel. Also per-bin power and ADC-clip reports, and a log encoder.
+  multipliers of one down-converter per channel. Also per-bin power and ADC-clip reports, a log encoder, and on the
+  transmit side an interpolator and a 2-FSK / GFSK modulator with run-time symbol rate and deviation.
 - **[amaranth-ieee802154](packages/amaranth-ieee802154)**: the IEEE 802.15.4 2.4 GHz O-QPSK PHY used by Thread
   and Zigbee. A non-coherent receiver with one multiplier (under 1 % PER at about 5 dB Ec/N0 with ±200 kHz offset,
   on the bit-exact model), a half-sine modulator, and the lower-MAC pieces an OpenThread radio co-processor needs
@@ -17,9 +18,9 @@ packages live here, each installable on its own:
   wait. Depends on amaranth-dsp.
 - **[amaranth-ble](packages/amaranth-ble)**: the Bluetooth LE 1M PHY. A GFSK receiver with no multipliers (a
   CORDIC discriminator and a preamble + access address correlator that estimates carrier offset; 99 % of packets
-  at 16 dB Eb/N0 within ±150 kHz on the bit-exact model), a GFSK modulator with CRC-24 and whitening (and a raw
-  mode for other 1 Mbit/s GFSK framings), and data-channel selection: Python references for algorithms #1 and #2
-  and algorithm #2 as a small FSM. Depends on amaranth-dsp.
+  at 16 dB Eb/N0 within ±150 kHz on the bit-exact model), a GFSK modulator with CRC-24 and whitening (the framing also
+  on its own, to share amaranth-dsp's GFSK modulator with other framings), and data-channel selection: Python
+  references for algorithms #1 and #2 and algorithm #2 as a small FSM. Depends on amaranth-dsp.
 - **[amaranth-fx3](packages/amaranth-fx3)**: a bus master for the Cypress/Infineon EZ-USB FX3 GPIF II synchronous
   slave FIFO: four DMA threads become four packet streams inside the FPGA (host to FPGA data and control, FPGA to
   host data and responses), each across its own clock-crossing FIFO, with the packet-multiple padding rule and
@@ -62,11 +63,11 @@ Verilog export, not for the tests), numpy and scipy.
 ## Test
 
 ```sh
-(cd packages/amaranth-dsp && python -m pytest -q)                        # 76 tests, under a minute
+(cd packages/amaranth-dsp && python -m pytest -q)                        # 105 tests, about 45 s
 (cd packages/amaranth-ieee802154 && python -m pytest -q -m "not slow")   # 33 tests, under a minute
 (cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
-(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 73 tests, about 40 s
-(cd packages/amaranth-ble && python -m pytest -q)                        # all 75, about 100 s
+(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 78 tests, about 1 minute
+(cd packages/amaranth-ble && python -m pytest -q)                        # all 80, about 2 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 31 tests, seconds (needs yosys for the equivalence check)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)

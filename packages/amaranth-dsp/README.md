@@ -3,7 +3,7 @@
 Streaming DSP blocks for [Amaranth HDL](https://amaranth-lang.org/) that split a wideband complex sample stream
 (60 MS/s from an AD9361-class transceiver) into narrow channels and measure their power: a per-channel
 down-converter, a polyphase channeliser (pre-mixer, 2x oversampled filter bank, prime-factor streaming FFT),
-per-bin power and ADC-clip accounting, and a log encoder. Every block has a numpy model that the gateware matches
+per-bin power and ADC-clip accounting, and a log encoder; on the transmit side an interpolator and a GFSK modulator. Every block has a numpy model that the gateware matches
 bit for bit.
 
 | Module | Block | What it does |
@@ -20,6 +20,7 @@ bit for bit.
 | `amaranth_dsp.decimfir` | `DecimFir` | Decimating symmetric FIR for a complex stream, products spread over the strobe period on a few multipliers (e.g. a 67-tap third-band filter, 60 to 20 MS/s) |
 | `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
 | `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
+| `amaranth_dsp.gfsk` | `GfskMod` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation |
 
 Provenance: extracted from a private SDR station project, where these blocks fed 40 receivers at once on an
 AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact against the numpy models; received live
@@ -30,7 +31,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 64 tests, about 40 s
+python -m pytest -q                    # 105 tests, about 45 s
 ```
 
 ```python
@@ -158,6 +159,38 @@ in `docs/BANDPOWER_NOTES.md`.
 
 The code defined in [`spec/LogEncode.md`](spec/LogEncode.md), as an Amaranth expression and as a Python function.
 
+#### `GfskMod(sps=60, *, bt=0.5, h=0.5, acc_bits=20, phase_bits=10, amp=2047, out_width=16, clocks_per_sample=2, rates=((1, 1),), dev_bits=0, dev_unity=64)`
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `start` | in | 1 | one clock while `active` is low: a frame begins; `rate` and `dev` are sampled, the phase resets to 0 |
+| `bit`, `carrier`, `last` | in | 1 each | the next symbol: its bit (1 = positive frequency), hold the phase for it (unmodulated carrier), it ends the frame |
+| `take` | out | 1 | the symbol on `bit`/`carrier`/`last` is consumed this clock (they must be valid then) |
+| `rate` | in | ceil(log2 len(`rates`)) | index into `rates`; only with more than one rate |
+| `dev` | in | `dev_bits` | deviation scale, `dev_unity` = 1.0, 0 = no deviation; only with `dev_bits` > 0 |
+| `i`, `q` | out | s`out_width` | constant envelope, amplitude `amp` |
+| `stb` | out | 1 | one sample every `clocks_per_sample` clocks while the frame runs |
+| `active`, `done`, `busy` | out | 1 | frame in the engine; one clock at its end; `active` or samples still in the output pipeline |
+
+The symbol engine of a GFSK transmitter. The phase step for every sample is read from a ROM indexed by the previous,
+current and next bit and the sample within the symbol: the frequency pulse (a rectangle filtered by a Gaussian of
+bandwidth-time product `bt`, truncated to three symbols, or with `bt=None` the plain rectangle of 2-FSK) scaled so a
+symbol turns the phase by exactly h·π. A phase accumulator of `acc_bits` addresses a cosine table of 2^`phase_bits`
+entries (two read ports). `sps` samples per symbol. The engine pulls symbols: two on the clocks after `start` (it
+looks one symbol ahead), then one at the end of each symbol until the one marked `last`. The symbol before the first
+is taken as its complement and a 0 follows the last, for the pulse tails.
+
+Run-time options, latched at `start`: `rates` is a tuple of (jstep, hold) pairs; a symbol is `sps / jstep * hold`
+samples (the ROM is walked `jstep` entries per sample, each entry held for `hold` samples), so the pulse keeps its
+shape relative to the symbol and the peak deviation stays the same in Hz (h scales with the symbol period). `dev`
+multiplies every step by `dev / dev_unity` (floor), one multiplier. Without `dev` the ROM read is synchronous and
+there is no multiplier; with it the read is asynchronous and the scaled step is the register, same timing.
+
+The defaults are Bluetooth LE 1M at 60 MS/s from a 120 MHz clock; `amaranth_ble`'s `BleTx` is a user (framing,
+CRC and whitening in front of a `GfskMod`). `gfsk_model` (or `GfskMod.model`) is bit-exact; `gfsk_float` is the same
+pulse in floating point. Yosys 0.72 `synth_xilinx -family xc7`, flattened: about 310 LUT / 77 FF / 1 RAMB18 at the
+defaults, about 210 LUT / 91 FF / 1 RAMB18 / 1 DSP48 with four rates and an 8-bit `dev` (estimates).
+
 ## Headline results
 
 ### The frequency plan
@@ -209,7 +242,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 64 tests, about 40 s
+python -m pytest -q        # from this directory, no install needed: 105 tests, about 45 s
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or

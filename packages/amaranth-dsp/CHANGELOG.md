@@ -33,6 +33,11 @@ First release, split out of a private SDR project.
 - `Viterbi`: soft-decision decoder for the K = 7 (133, 171) code: 16-bit wrapping metrics, 8 butterflies per clock
   (5 clocks a trellis step), decision RAM with sliding traceback (64 back, 32 out), terminated or best-state end,
   valid/ready input with zero for punctured positions; `viterbi_golden`.
+- `GfskMod`: 2-FSK / GFSK modulator (bits in, constant-envelope complex baseband out): Gaussian (any BT) or
+  rectangular frequency pulse over three symbols from a ROM, any modulation index and samples per symbol, phase
+  accumulator into a cosine table; per-symbol carrier (phase hold) flag; optional run-time symbol rate (a table of
+  ROM walk / hold pairs) and deviation scale, latched per frame; pull interface (`start`, `take`, `last`);
+  `gfsk_model` bit-exact, `gfsk_float` reference. The symbol engine of amaranth-ble's `BleTx`, made generic.
 - numpy models for every block, bit-exact with the gateware.
 - `spec/Premix.md`: shifting a signal in frequency (the oscillator table and the complex multiply) as a literate
   Cryptol specification; `Premix` is formally proved against it, arithmetic included.

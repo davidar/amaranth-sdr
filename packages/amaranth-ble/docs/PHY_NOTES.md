@@ -38,14 +38,18 @@ behind (60 MS/s in, 4 MS/s out, one sample every 30 clocks at 120 MHz).
 - in: `data: 8`, `valid`, `last`; out: `ready`. `ready` is high while the one-byte buffer is empty;
   the first byte starts the packet. The next byte must arrive within one byte time (8 us); on
   underrun the frame is closed early with the CRC of what was sent.
-- in: `access_address`, `channel_index`, `crc_init` (same resets), sampled when the first byte arrives.
-- in: `raw`, `lead: 8`, sampled with the first byte. With `raw` high there is no preamble, access address,
-  whitening or CRC: `lead` symbols (at least 2) of unmodulated carrier, then the bytes exactly as given, LSB
-  first. For other 1 Mbit/s GFSK framings; the caller builds their preamble, address and checksum.
+- in: `access_address`, `channel_index`, `crc_init` (same resets); channel index and CRC init are sampled as the
+  packet starts, the access address is read as its bits go out (hold it for the packet).
 - out: `i`, `q` (signed 16, 12-bit amplitude, |x| = 2047 within rounding), `stb` (every 2nd clock),
   `busy` (first byte accepted .. last sample out). 60 samples per air bit, nothing before the
   preamble or after the last CRC bit (no ramp).
-- Outside raw mode the CRC is always appended (there is no `gen_crc` flag as on the 802.15.4 modulator).
+- The CRC is always appended (there is no `gen_crc` flag as on the 802.15.4 modulator).
+- Structure: `BleFramer` (byte buffer, bit generator: preamble, access address, whitened PDU, whitened CRC) in front
+  of `amaranth_dsp.gfsk.GfskMod` at its defaults (ROM, phase accumulator, cosine table). `GfskMod.take` advances the
+  framer, `sym_last` marks the final CRC bit; the packet starts (`begin`, `GfskMod.start`) on the first clock the
+  modulator is idle with a byte buffered (`pending`), and `GfskMod.done` releases the byte stream for the next one.
+- Until 22 Dec 2026 (before 0.1.0) `BleTx` also had a raw mode (`raw`, `lead`: carrier lead, then bare bytes) for
+  other GFSK framings; it was removed: such framers sit beside a `BleFramer` in front of one `GfskMod`.
 
 ## Receiver structure and why
 1. **Vectoring CORDIC**, iterative, 12 iterations (two clocks each: shift, then add; 26 clocks per sample): phase

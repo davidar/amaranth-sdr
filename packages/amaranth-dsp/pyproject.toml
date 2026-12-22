@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amaranth-dsp"
 version = "0.1.0"
-description = "Streaming DSP blocks for Amaranth HDL: down-converter, polyphase filter bank, prime-factor FFT, band power"
+description = "Streaming DSP blocks for Amaranth HDL: down-converter, polyphase filter bank, prime-factor FFT, band power, GFSK modulator"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,7 +16,7 @@ dependencies = [
     "numpy",
     "scipy",
 ]
-keywords = ["amaranth", "hdl", "fpga", "dsp", "sdr", "fft", "polyphase", "channelizer"]
+keywords = ["amaranth", "hdl", "fpga", "dsp", "sdr", "fft", "polyphase", "channelizer", "gfsk"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",

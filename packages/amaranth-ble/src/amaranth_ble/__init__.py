@@ -3,11 +3,12 @@
 Modules (import them directly):
 
     rx           BleRx: GFSK receiver, 4 MS/s complex in, dewhitened PDU bytes + CRC check + RSSI out
-    tx           BleTx: GFSK modulator, PDU bytes in, 60 MS/s complex out (CRC and whitening added; raw mode)
+    tx           BleTx: GFSK modulator, PDU bytes in, 60 MS/s complex out (CRC and whitening added) = BleFramer (the
+                 framing, as a symbol stream) + amaranth_dsp.gfsk.GfskMod
     csa          Csa2: channel selection algorithm #2 as a small FSM; Python references csa1, csa2
     model        numpy golden models: framing (preamble, AA, whitening, CRC-24), GFSK generator, channel emulation,
                  bit-exact rx_model and tx_model
-    simutil      simulator harnesses run_rx, run_tx
+    simutil      simulator harnesses run_rx, run_tx, run_tx_frames
     synth_check  script: Verilog and a Yosys resource count (python -m amaranth_ble.synth_check OUTDIR)
 """
 __version__ = "0.1.0"
