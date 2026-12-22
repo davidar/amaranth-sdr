@@ -62,11 +62,11 @@ Verilog export, not for the tests), numpy and scipy.
 ## Test
 
 ```sh
-(cd packages/amaranth-dsp && python -m pytest -q)                        # 47 tests, about 30 s
+(cd packages/amaranth-dsp && python -m pytest -q)                        # 76 tests, under a minute
 (cd packages/amaranth-ieee802154 && python -m pytest -q -m "not slow")   # 33 tests, under a minute
 (cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
-(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 72 tests, about 40 s
-(cd packages/amaranth-ble && python -m pytest -q)                        # all 74, about 80 s
+(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 73 tests, about 40 s
+(cd packages/amaranth-ble && python -m pytest -q)                        # all 75, about 100 s
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 31 tests, seconds (needs yosys for the equivalence check)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
@@ -76,10 +76,12 @@ python -m pytest -q tests                                                # cross
 The tests run in Amaranth's Python simulator; no FPGA tools are needed. CI runs the fast set on Python 3.12
 and 3.13.
 
-With SymbiYosys, Yosys and z3 (bitwuzla for one proof) on PATH, `formal/` holds model checks over the DSP, BLE and
-802.15.4 blocks: `python -m pytest -m formal formal -q` runs the cheap proofs and their failing mutants (22 tests,
-about 80 s), `python -m formal.proofs` lists them all ([formal/README.md](formal/README.md)). amaranth-fx3 also has a
-throughput bench (`bench/sim-rate.sh`, Icarus) and a coverage-guided fuzzer (`fuzz/`, Verilator).
+With SymbiYosys, Yosys and z3 on PATH, `formal/` holds model checks over the DSP, BLE and
+802.15.4 blocks. Some are against specifications written as literate Cryptol documents (`packages/*/spec/*.md`) and
+also need SAW; they are skipped without it. `python -m pytest -m formal formal -q` runs the cheap proofs and their
+failing mutants (49 tests, about 5 minutes), `python -m formal.proofs` lists them all
+([formal/README.md](formal/README.md)). amaranth-fx3 also has a throughput bench (`bench/sim-rate.sh`, Icarus) and a
+coverage-guided fuzzer (`fuzz/`, Verilator).
 
 ## Licence
 

@@ -6,8 +6,9 @@ First release, split out of a private SDR project.
 
 - `BleRx`: LE 1M GFSK receiver at 4 MS/s: vectoring CORDIC, symbol-integrated discriminator, preamble + access
   address correlator with DC estimate, dewhitening, CRC-24, RSSI; no multipliers.
-  An `abort` input gives up on the frame being received (no eof) and returns to sync search without disturbing the
-  sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte.
+  An `abort` input gives up on the frame being received (no eof after that clock) and returns to sync search without disturbing the
+  sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte. It is ignored while
+  searching, including in the clock that commits a sync (where it used to leave a sof with no frame behind).
 - `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening, and a raw mode
   for other 1 Mbit/s GFSK framings.
 - `Csa2`: channel selection algorithm #2 as a multi-cycle FSM (17 clocks, at most 56 when remapping); Python
@@ -15,3 +16,6 @@ First release, split out of a private SDR project.
 - numpy golden models (`rx_model`, `tx_model`, framing, channel emulation) and simulator harnesses.
 - Constants checked against the Bluetooth Core Specification: CRC and whitening shift registers transcribed from
   Vol 6 Part B, channel selection against the sample data of Vol 6 Part C.
+- `spec/Link.md`: the link layer between the access address and the end of the packet (whitening, bytes, length,
+  CRC-24, abort) as a literate Cryptol specification after Core Specification Vol 6 Part B. It agrees with `model.py`'s
+  framing and is the reference `BleRx` is formally proved against.

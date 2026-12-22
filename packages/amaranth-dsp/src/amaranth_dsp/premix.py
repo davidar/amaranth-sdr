@@ -4,11 +4,10 @@ With the LO at 2429 MHz every 802.15.4 and BLE channel sits on an odd-MHz-ish gr
 cannot use directly; shifting the whole window down by 1 MHz puts 802.15.4 channel ch at 5*(ch-11) - 25 MHz
 (bins of 5 MHz) and BLE RF channel n (2402 + 2n MHz) at 2n - 28 MHz (bins of 2 MHz).
 
-The arithmetic is the first three stages of `Ddc` (amaranth_dsp.ddc) unchanged: the same 60-entry 12-bit
-table, the same conjugate mixer (i + jq)(c - js), the same 16-bit output (12-bit input times about 8).
-`Premix(shift_mhz)` moves the spectrum by `shift_mhz`; the default -1 is `Ddc`'s mixer with offset +1, i.e.
-table step 1 with the conjugate product (equivalently step 59 of a non-conjugate oscillator e^{+j...}).
-Latency: output n appears with `stb` three clocks after input n's strobe.
+The arithmetic is specified in spec/Premix.md (literate Cryptol), and `Premix(-1)` is formally proved against it
+(formal/, proof premix). It is the first three stages of `Ddc` (amaranth_dsp.ddc) unchanged.
+`Premix(shift_mhz)` moves the spectrum by `shift_mhz`; the default -1 is the specification's step 1 (`Ddc`'s
+mixer with offset +1). Latency: output n appears with `stb` three clocks after input n's strobe.
 """
 import numpy as np
 

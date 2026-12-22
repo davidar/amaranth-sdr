@@ -23,7 +23,9 @@ Structure (one clock domain; needs >= 27 clocks between input strobes; the Ddc g
      a 255-byte PDU at 50 ppm drifts 0.4 samples), dewhitened, assembled LSB first, and run through
      the CRC-24; the length byte sets where the CRC starts.
 
-`rx_model` in model.py is this algorithm step for step; tests compare the two.
+`rx_model` in model.py is this algorithm step for step; tests compare the two. What step 4 has to do with the
+sliced bits, and what `abort` does, is specified in spec/Link.md (Cryptol), and proved of this block for every
+bit stream, sync timing and use of `abort` (formal/, `blerx_link`).
 """
 import math
 
@@ -50,7 +52,7 @@ class BleRx(wiring.Component):
             "data": Out(8), "stb": Out(1),
             "sof": Out(1), "eof": Out(1), "crc_ok": Out(1),
             "rssi": Out(16),
-            "abort": In(1),      # give up on the frame being received: back to sync search at once, no eof
+            "abort": In(1),      # give up on the frame being received: back to sync search at once, no eof after this clock
         })
 
     def elaborate(self, platform):
@@ -262,8 +264,9 @@ class BleRx(wiring.Component):
         # abort: the caller gives up on the frame (e.g. a length check). Last, so it wins over anything above in the
         # same clock. The ring, its write pointer and the sample phase run on untouched, so the correlator window
         # keeps the true recent past (a reset would re-sync on stale samples); the next commit re-initialises the
-        # bit-level state. Ignored while searching.
-        with m.If(self.abort):
+        # bit-level state. Ignored while searching: that includes the clock that commits a sync, which would otherwise
+        # still raise sof for a frame that never runs (found by the blerx_link proof).
+        with m.If(self.abort & ~searching):
             m.d.sync += [searching.eq(1), cand.eq(0)]
 
         return m

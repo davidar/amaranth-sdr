@@ -8,6 +8,7 @@ gateware.
 
 | Module | Block | What it does |
 |---|---|---|
+| [`spec/Fcs.md`](spec/Fcs.md) | | The frame check sequence as a specification to read and run (literate Cryptol); the gateware's CRC byte update is formally proved against it |
 | `amaranth_ieee802154.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
 | `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
 | `amaranth_ieee802154.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
