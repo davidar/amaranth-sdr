@@ -11,6 +11,10 @@ First release, split out of a private SDR project.
   strobe in time for a SIFS ACK, energy and frame CCA. With `csi=True` it also sends `WifiCsi`'s channel-state
   records (same format, record gate, rate limiter and command fields) from its own LTF estimate, without delaying
   its frames or ACKs; `WifiAp(csi=True)` passes them on (docs/APRX_NOTES.md "Channel-state reports").
+- `WifiApRx(csi=True, htsig=True)` / `WifiAp(csi=True, rx_htsig=True)`: HT-SIG decode (a second Viterbi pass over
+  the two HT-SIG symbols, no HT data decode) for the channel-state reports: word 3 carries MCS, CBW 40, STBC, short
+  GI, CRC ok, aggregation, FEC coding, not sounding, smoothing and Ness, and an HT frame's byte count is HT-SIG
+  LENGTH when the CRC passed (docs/APRX_NOTES.md "HT-SIG"). Off by default.
 - `WifiCsi` is deprecated in favour of `WifiApRx(csi=True)` and will be removed in 0.2.0; `fixed.py`, the record
   format and the tools that compare against it stay.
 - `DsssRx` / `DsssTx`: clause 15/16 DSSS at 1 and 2 Mbit/s (long and short preamble; CCK headers recognised).

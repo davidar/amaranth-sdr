@@ -146,7 +146,7 @@ Air recordings are not shipped. A recording is a `.npy` int16 array of shape (n,
   The host relay, the arbitration with other transmitters and the radio set-up belong to the parent design, not to
   this package.
 - Legacy rates only. HT frames are detected, not decoded (the deprecated CSI receiver reports HT-SIG and HE; the
-  AP receiver's reports flag HT only; no HT-LTF CSI).
+  AP receiver's reports flag HT, and carry the HT-SIG fields with `htsig=True`; no HT-LTF CSI).
   CCK (5.5 and 11 Mbit/s) payloads are not received; the DSSS receiver recognises their headers.
 - One frame at a time per receiver; a frame that starts inside another is lost.
 - Channel estimates are from the LTF only; decision-directed refinement exists in the float model, not in the

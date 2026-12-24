@@ -128,9 +128,10 @@ def sat(v, lo, hi):
 
 class ApProc(wiring.Component):
     def __init__(self, debug=False, out_depth=512, source=SRC, csi=False, csi_source=ax.CSI_SRC, csi_depth=512,
-                 rotator="cordic", max_rate=54):
+                 rotator="cordic", max_rate=54, htsig=False):
         assert rotator in ax.ROTATORS and max_rate in ax.MAX_RATES
-        self.rotator, self.max_rate = rotator, max_rate
+        assert csi or not htsig, "htsig: the HT-SIG fields go into the channel-state reports (csi=True)"
+        self.rotator, self.max_rate, self.htsig = rotator, max_rate, htsig
         self.debug = debug
         self.source = source
         self.out_depth = out_depth
@@ -292,11 +293,12 @@ class ApProc(wiring.Component):
             m.d.comb += p.en.eq(0)
         if self.csi:
             from .apcsi import CsiReport, MSUM_W
+            ckw = {"htsig": True} if self.htsig else {}
             if mult:
                 m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source,
-                                                   meanlog_off=ax.MEANLOG_OFF_MAG)
+                                                   meanlog_off=ax.MEANLOG_OFF_MAG, **ckw)
             else:
-                m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source)
+                m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source, **ckw)
             m.submodules.csib = csib = memory.Memory(shape=8, depth=32, init=[])   # PSDU bytes 0-23 of the frame
             cbw = csib.write_port(); cbr = csib.read_port()
             m.d.comb += [cbw.en.eq(0), cbr.addr.eq(csi.b_addr), csi.b_data.eq(cbr.data), csi.h_data.eq(hr.data),
@@ -355,6 +357,9 @@ class ApProc(wiring.Component):
         bs_byte = Signal(8); bs_nb = Signal(12); acc3 = Signal(16); bs_k3 = Signal(2)
         fc0 = Signal(8); fc1 = Signal(8); a1 = Signal(48); a2 = Signal(48); qos24 = Signal(8); qos30 = Signal(8)
         trunc = Signal()
+        if self.htsig:
+            hs_on = Signal(); hs_reg = Signal(48)            # HT-SIG pass: the bit sink fills hs_reg, not bs_reg
+            ht_w = Signal(24); ht_len = Signal(16)          # the report's word 3 and HT LENGTH (aprx_fixed.htsig_word)
         m.submodules.out = outf = fifo.SyncFIFOBuffered(width=32, depth=self.out_depth)
         m.d.comb += [self.word.eq(outf.r_data), self.valid.eq(outf.r_rdy), outf.r_en.eq(self.ready), outf.w_en.eq(0)]
 
@@ -374,7 +379,13 @@ class ApProc(wiring.Component):
             m.d.sync += bs_i.eq(bs_i + 1)
             dbg(DBG_BIT, b)
             with m.If(bs_mode == BS_SIG):
-                m.d.sync += bs_reg.eq(Cat(bs_reg[1:], b))
+                if self.htsig:
+                    with m.If(hs_on):
+                        m.d.sync += hs_reg.eq(Cat(hs_reg[1:], b))
+                    with m.Else():
+                        m.d.sync += bs_reg.eq(Cat(bs_reg[1:], b))
+                else:
+                    m.d.sync += bs_reg.eq(Cat(bs_reg[1:], b))
             with m.Else():
                 with m.If(bs_i < 7):
                     m.d.sync += bs_s.eq(Cat(bs_s[1:], b))
@@ -423,6 +434,8 @@ class ApProc(wiring.Component):
         sym_go = Signal(); sym_busy = Signal()
         sym_off = Signal(17); sym_ph = Signal(32); sym_pol = Signal(); sym_bank = Signal(); sym_ht = Signal()
         sym_hold = Signal(); sym_slope = Signal(32); sym_bpsc = Signal(2); sym_ss = Signal(5)
+        if self.htsig:
+            sym_q = Signal()                                 # BPSK on the quadrature axis (HT-SIG)
         ph = Signal(32); slope = Signal(32)
         bank_full = Signal(2); set_full = Signal(2); clr_full = Signal(2)
         m.d.comb += [set_full.eq(0), clr_full.eq(0)]
@@ -521,7 +534,10 @@ class ApProc(wiring.Component):
             m.d.comb += [mx.eq(ax_ - t4), my.eq(ay_ - t4)]
             amx = Mux(mx < 0, -mx, mx); amy = Mux(my < 0, -my, my)
             v = {}
-            v["nx"] = soft8(-d2_x); v["ny"] = soft8(-d2_y)
+            if self.htsig:
+                v["nx"] = soft8(Mux(sym_q, -d2_y, -d2_x)); v["ny"] = soft8(-d2_y)
+            else:
+                v["nx"] = soft8(-d2_x); v["ny"] = soft8(-d2_y)
             v["x16"] = soft8(ax_ - t2_16); v["y16"] = soft8(ay_ - t2_16)
             v["x64"] = soft8(mx); v["y64"] = soft8(my)
             v["xx64"] = soft8(amx - t2_64); v["yy64"] = soft8(amy - t2_64)
@@ -1122,6 +1138,10 @@ class ApProc(wiring.Component):
                              sym_bpsc.eq(bpsc_c), bs_mode.eq(BS_DATA)]
                 m.d.comb += [vit.start.eq(1), vit_bank1.eq(1)]
                 m.d.sync += [hdr6.eq(0), dphase.eq(1)]
+                if self.htsig:
+                    # every frame starts with no HT-SIG fields: only 6 Mbit/s L-SIGs reach the HT test (HTW), so a
+                    # frame at another rate would otherwise report the previous HT frame's word 3 and LENGTH
+                    m.d.sync += [ht_w.eq(0), ht_len.eq(0)]
                 with m.If(nib == 13):
                     m.next = "DGO"
                 with m.Else():
@@ -1162,6 +1182,53 @@ class ApProc(wiring.Component):
             with m.State("HTW"):
                 with m.If(~sym_busy & ~sym_go):
                     m.d.sync += [ht.eq(iim > (ire << 1)), hdr_k.eq(0), sym_ht.eq(0), sym_hold.eq(0), hdr6.eq(1)]
+                    if self.htsig:
+                        with m.If(iim > (ire << 1)):
+                            m.next = "HS0"
+                        with m.Else():
+                            m.next = "HDR"
+                    else:
+                        m.next = "HDR"
+            if self.htsig:
+                # HT-SIG (IEEE Std 802.11-2024 19.3.9.4.3): symbols 1 and 2 again, demapped on the quadrature axis,
+                # into banks 0 and 1, one terminated Viterbi pass of 48 steps at rate 1/2 (as L-SIG), the CRC-8
+                # over bits 0-33; the receiver is busy until the frame's end anyway (no HT data decode)
+                with m.State("HS0"):
+                    m.d.comb += vit.start.eq(1)
+                    m.d.sync += [bs_mode.eq(BS_SIG), hs_on.eq(1), bpsc_c.eq(0), cr_c.eq(0), nsteps.eq(48),
+                                 sym_bpsc.eq(0), sym_q.eq(1), sym_bank.eq(0), sym_pol.eq(pol_tab[1])]
+                    m.next = "HS1"
+                with m.State("HS1"):
+                    m.d.comb += sym_go.eq(1)
+                    m.next = "HS2"
+                with m.State("HS2"):
+                    with m.If(~sym_busy & ~sym_go & ~bank_full[1]):
+                        m.d.sync += [sym_bank.eq(1), sym_pol.eq(pol_tab[2]), sym_off.eq(sym_off + 80),
+                                     sym_ph.eq(sym_ph + (inc << 6) + (inc << 4)),
+                                     sym_slope.eq(sym_slope + (e_sfo << 2) + e_sfo)]
+                        m.next = "HS3"
+                with m.State("HS3"):
+                    m.d.comb += sym_go.eq(1)
+                    m.next = "HS4"
+                with m.State("HS4"):
+                    with m.If(~sym_busy & ~sym_go & fed_all & ~bank_full.any()):
+                        m.d.comb += vit.finish.eq(1)
+                        m.next = "HS5"
+                with m.State("HS5"):
+                    with m.If(vit.done):
+                        m.next = "HS6"
+                with m.State("HS6"):
+                    hb = hs_reg
+                    c = [C(1, 1)] * 8
+                    for i in range(34):
+                        fb = hb[i] ^ c[7]
+                        c = [fb] + c[:7]
+                        c[1] = c[1] ^ fb
+                        c[2] = c[2] ^ fb
+                    crc_ok = Cat(*[hb[34 + i] == ~c[7 - i] for i in range(8)]).all()
+                    m.d.sync += [ht_w.eq(Cat(C(0, 6), hb[32:34], hb[24], hb[25], hb[30], hb[27], crc_ok, hb[31],
+                                             hb[28:30], hb[7], hb[0:7])),
+                                 ht_len.eq(Mux(crc_ok, hb[8:24], 0)), hs_on.eq(0), sym_q.eq(0)]
                     m.next = "HDR"
             with m.State("DNEXT"):
                 with m.If(s_idx == nsym):
@@ -1231,6 +1298,8 @@ class ApProc(wiring.Component):
                                  csi.nib.eq(nib), csi.length.eq(length), csi.ht.eq(ht), csi.clip_hdr.eq(clip_hdr),
                                  csi.clip.eq(clip_acc), csi.csi_exp.eq(csi_exp), csi.msum.eq(csi_msum),
                                  csi.fcs_ok.eq(fok), csi.ovf.eq(ovf_frame)]
+                    if self.htsig:
+                        m.d.comb += [csi.ht_word.eq(ht_w), csi.ht_len.eq(ht_len)]
                 emit(2, Cat(bs_nb, Cat(over, C(0, 1)) if capped else C(0, 2), Mux(to_us, slot, 0), ovf_frame, clip_acc, ht, trunc, group, ackr,
                             to_us, fok))
                 m.d.sync += [rx_end_r.eq(1), dphase.eq(0)]
@@ -1261,7 +1330,7 @@ class WifiApRx(wiring.Component):
 
     def __init__(self, block=fx.FLOOR_BLOCK, nblk=fx.FLOOR_NBLK, debug=False, ap_ports=False, opcode=CMD_AP,
                  source=SRC, csi=False, csi_opcode=ax.CSI_OPCODE, csi_source=ax.CSI_SRC, csi_en_reset=1,
-                 rotator="cordic", max_rate=54):
+                 rotator="cordic", max_rate=54, htsig=False):
         # Build options that trade sensitivity or rates for resources (APRX_NOTES "Build options"); the defaults
         # are the full receiver and their netlist is unchanged by the options' existence.
         # rotator: "cordic" (default) = one pipelined CORDIC for every rotation, angle and magnitude; "mult" = a
@@ -1275,6 +1344,12 @@ class WifiApRx(wiring.Component):
         assert rotator in ax.ROTATORS, rotator
         assert max_rate in ax.MAX_RATES, max_rate
         self.rotator, self.max_rate = rotator, max_rate
+        # htsig (needs csi): decode the two HT-SIG symbols of a frame the format test calls HT (a second Viterbi
+        # pass of 48 steps; no HT data decode) and send MCS, bandwidth, STBC, short GI, FEC coding, aggregation,
+        # smoothing, not sounding, Ness and the CRC-8 result in the report's word 3 (0 without), HT LENGTH as the
+        # record's byte count when the CRC passes (APRX_NOTES "HT-SIG"). Off: the netlist is unchanged.
+        assert csi or not htsig, "htsig needs csi=True"
+        self.htsig = htsig
         # opcode: the command words' [31:24] this receiver answers; source: the 6-bit tag in [31:26] of its words.
         self.opcode, self.source = opcode, source
         # csi: channel-state reports (APRX_NOTES "Channel-state reports"): the former CSI receiver's records, built
@@ -1383,7 +1458,7 @@ class WifiApRx(wiring.Component):
                 run = Signal()
                 m.d.comb += run.eq(en & c_en)
         core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source, self.rotator,
-                     self.max_rate)
+                     self.max_rate, self.htsig)
         m.submodules.core = ResetInserter(~run)(core)
         if self.csi:
             m.d.comb += [core.csi_en.eq(c_en), core.csi_chan.eq(c_chan), core.csi_min_snr.eq(c_snr),
@@ -1414,9 +1489,9 @@ class WifiApRx(wiring.Component):
 
 class _Core(Elaboratable):
     def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC, rotator="cordic",
-                 max_rate=54):
+                 max_rate=54, htsig=False):
         self.block, self.nblk, self.debug, self.source = block, nblk, debug, source
-        self.rotator, self.max_rate = rotator, max_rate
+        self.rotator, self.max_rate, self.htsig = rotator, max_rate, htsig
         self.csi, self.csi_source = csi, csi_source
         if csi:
             for n, w in (("csi_word", 32), ("csi_valid", 1), ("csi_ready", 1), ("csi_en", 1), ("csi_chan", 3),
@@ -1440,6 +1515,8 @@ class _Core(Elaboratable):
         if self.rotator != "cordic" or self.max_rate != 54:
             opt = dict(rotator=self.rotator, max_rate=self.max_rate)
         if self.csi:
+            if self.htsig:
+                opt = dict(opt, htsig=True)
             m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, csi=True, csi_source=self.csi_source,
                                             **opt)
             m.d.comb += [pr.csi_en.eq(self.csi_en), pr.csi_chan.eq(self.csi_chan), pr.csi_min_snr.eq(self.csi_min_snr),

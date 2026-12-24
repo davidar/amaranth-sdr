@@ -28,11 +28,14 @@ MSUM_W = 31                     # sum of 52 CORDIC magnitudes of 23-bit values: 
 
 
 class CsiReport(wiring.Component):
-    def __init__(self, depth=512, source=ax.CSI_SRC, meanlog_off=fx.MEANLOG_OFF):
+    def __init__(self, depth=512, source=ax.CSI_SRC, meanlog_off=fx.MEANLOG_OFF, htsig=False):
         # meanlog_off: log2(52 x the magnitude unit's gain) in 1/256 units (fx.MEANLOG_OFF for the CORDIC's K;
         # aprx_fixed.MEANLOG_OFF_MAG for WifiApRx(rotator="mult"))
-        self.depth, self.source, self.meanlog_off = depth, source, meanlog_off
-        super().__init__({
+        # htsig: word 3 = ht_word (aprx_fixed.htsig_word) and, for an HT frame, the EOF's byte count = ht_len
+        # (HT-SIG LENGTH, 0 unless its CRC passed); without, word 3 is 0 and an HT frame counts 0 bytes
+        self.depth, self.source, self.meanlog_off, self.htsig = depth, source, meanlog_off, htsig
+        extra = {"ht_word": In(24), "ht_len": In(16)} if htsig else {}
+        super().__init__({**extra,
             # one frame, valid with `go` (the frame's EOF)
             "go": In(1), "t_ltf": In(24), "cfo20": In(16), "snr_q": In(8), "nib": In(4), "length": In(12),
             "ht": In(1), "clip_hdr": In(1), "clip": In(1), "csi_exp": In(4), "msum": In(MSUM_W), "fcs_ok": In(1),
@@ -68,6 +71,10 @@ class CsiReport(wiring.Component):
                          length.eq(self.length), ht.eq(self.ht), clip_hdr.eq(self.clip_hdr), clip.eq(self.clip),
                          csi_exp.eq(self.csi_exp), msum.eq(self.msum), fcs_ok.eq(self.fcs_ok), ovf.eq(self.ovf),
                          pend.eq(self.en)]
+        if self.htsig:
+            ht_word = Signal(24); ht_len = Signal(16)
+            with m.If(self.go):
+                m.d.sync += [ht_word.eq(self.ht_word), ht_len.eq(self.ht_len)]
 
         gated = Signal(16); limited = Signal(16); cfo_gated = Signal(16); full = Signal(16)
         m.d.comb += [self.gated.eq(gated), self.limited.eq(limited), self.cfo_gated.eq(cfo_gated),
@@ -91,7 +98,7 @@ class CsiReport(wiring.Component):
         hdr = Signal()
         m.d.comb += hdr.eq(fcs_ok & ~ht)
         nbytes = Signal(16)
-        m.d.comb += nbytes.eq(Mux(ht, 0, length))
+        m.d.comb += nbytes.eq(Mux(ht, ht_len if self.htsig else 0, length))
 
         with m.FSM(name="csi"):
             with m.State("IDLE"):
@@ -164,7 +171,7 @@ class CsiReport(wiring.Component):
                 emit(1, Cat(self.chan, clip, clip_hdr, C(1, 1), fmt, length, nib))
                 m.next = "R3"
             with m.State("R3"):
-                emit(1, 0)                                       # HT-SIG fields: not decoded by this receiver
+                emit(1, ht_word if self.htsig else 0)             # HT-SIG fields (0: not decoded)
                 m.d.sync += [k.eq(0), rv.eq(0)]
                 m.next = "R4"
             with m.State("R4"):

@@ -765,7 +765,9 @@ def record_words(r: Rec, chan=0, ts_base=0):
               | (int(r.parity_ok) << 5) | (int(r.clipped_ltf) << 4) | (int(r.clipped) << 3) | (chan & 7))]
     if r.fmt == "ht" and r.ht:
         h = r.ht
-        w.append(word(1, (h["mcs"] << 17) | (h["cbw40"] << 16) | (h["stbc"] << 14) | (h["sgi"] << 13) | (int(h["crc_ok"]) << 12)))
+        w.append(word(1, (h["mcs"] << 17) | (h["cbw40"] << 16) | (h["stbc"] << 14) | (h["sgi"] << 13) | (int(h["crc_ok"]) << 12)
+                      | (h.get("aggregation", 0) << 11) | (h.get("fec", 0) << 10) | (h.get("not_sounding", 0) << 9)
+                      | (h.get("smoothing", 0) << 8) | (h.get("ness", 0) << 6)))   # [11:6]: WifiApRx(htsig=True) only
     else:
         w.append(word(1, 0))
     w.append(word(1, (r.csi_exp << 20) | (2 << 16) | (r.mean_log & 0xFFFF)))

@@ -255,11 +255,11 @@ What differs is the window the estimate is taken from, not the arithmetic:
 | 2 clip, LTF | rail in [t_ltf − 32, t_ltf + 128) | rail in the LTF and L-SIG FFT windows (header word bit 5) |
 | 2 clip, frame | rail anywhere in [t, end) | rail in any FFT window fetched (EOF bit 17) |
 | 2 label | field 3 [3:1] | the same (csi_opcode field 3) |
-| 3 HT-SIG | MCS, CBW40, STBC, SGI, CRC ok | 0 (HT-SIG is not decoded) |
+| 3 HT-SIG | MCS, CBW40, STBC, SGI, CRC ok | 0; with `htsig=True` the same fields of every HT start plus aggregation, FEC, not sounding, smoothing, Ness ("HT-SIG" below) |
 | 4 exponent, training, mean | csi_exp, 2, mean log2 \|H\| | the same formulas |
 | 5-56 H | H >> csi_exp | the same, this receiver's H |
 | 57-64 PSDU 0-23 | FCS-good 6 and 9 Mbit/s frames | FCS-good frames at every legacy rate |
-| EOF | FCS ok, bytes present, nbytes (LENGTH if decoded, 6/9 only) | the same; nbytes = LENGTH for every legacy frame, 0 for HT |
+| EOF | FCS ok, bytes present, nbytes (LENGTH if decoded, 6/9 only) | the same; nbytes = LENGTH for every legacy frame, 0 for HT (`htsig=True`: HT-SIG LENGTH when its CRC passed) |
 | status | 6 words (gated, limited, ovf, cand_drops, frames, cfo_gated) | 7 words: index 6 = `full`, records lost to a full report FIFO |
 
 The record gate (fields 4 and 6) and the rate limiter (field 5) are fixed.py's (`gate_drop`, `Limiter`), with the
@@ -270,6 +270,30 @@ The receiver's candidate gate (fields 11/12, tested before L-SIG) also applies. 
 6 dB / 125.44 kHz (ApMac). `csi=True` without `ap_ports` resets it to the same values, so that a receiver kept only
 for its reports reports what the access point's would. Consequence: an FCS-good frame below 6 dB, which the CSI
 receiver's gate lets through, is never decoded here (one frame in 4 s of the gain-30 recording).
+
+### HT-SIG (htsig=True)
+
+`WifiApRx(csi=True, htsig=True)` (`WifiAp(csi=True, rx_htsig=True)`) decodes the two HT-SIG symbols (IEEE Std
+802.11-2024 19.3.9.4.3) of every frame the QBPSK test calls HT, for the reports only: there is still no HT data
+decode, and the receiver's own words (source 52) do not change. After the test the symbol engine runs symbols 1 and 2
+again with the demapper on the quadrature axis (pilots as in L-SIG: HT-SIG rotates the data subcarriers only), into
+the two soft banks, and the Viterbi decoder makes one terminated pass of 48 steps at rate 1/2, as for L-SIG; the
+bits fill their own 48-bit register and the CRC-8 (G(D) = D^8 + D^2 + D + 1, ones in, inverted out) is checked over
+bits 0-33. The receiver is busy until the frame's end (from L-SIG) anyway, so the pass costs no frames; the header
+words of an HT frame leave a few microseconds later than without the option.
+
+Word 3 (`aprx_fixed.htsig_word`): [23:17] MCS, [16] CBW 40, [15:14] STBC, [13] short GI, [12] CRC ok (the CSI
+receiver's bits), [11] aggregation, [10] FEC coding (1 = LDPC), [9] not sounding, [8] smoothing, [7:6] Ness. The
+fields are reported whether or not the CRC passed (bit 12 says); a legacy frame's word 3 stays 0. HT LENGTH (16
+bits) does not fit the word: it is the EOF word's byte count, which for legacy frames is already L-SIG LENGTH, and
+0 when the CRC failed. Format (word 2) stays the QBPSK test's answer, not the CRC's.
+
+Model: `aprx_fixed.Cfg(htsig=True)` (`Frame.ht_sig`, `htsig_fields`); `fixed.record_words` writes [11:6] when the
+fields carry them, so WifiCsi's records are unchanged. Off: the netlist is unchanged (RTLIL of `WifiApRx()`,
+`WifiApRx(csi=True)` and `WifiApRx(csi=True, rotator="mult", max_rate=24)` byte-identical, src attributes stripped).
+
+Cost (Yosys `synth_xilinx -flatten`, `ApProc(csi=True)` against `ApProc(csi=True, htsig=True)`): +298 LUT, +117 FF,
+no DSP or block RAM (the symbol engine, soft banks, deinterleaver ROM and Viterbi decoder are the L-SIG path's).
 
 ### Commands (csi_opcode, 0x40 by default)
 
@@ -537,6 +561,9 @@ receiver and the DSSS receiver.
   - report words equal to the model's, with source-52 words and rx_end strobes equal to a csi=False build;
   - the gate, the limiter and the 7-word status record through commands;
   - a stalled consumer (records dropped whole, counted as `full`) and the enable.
+  HT-SIG (`htsig=True`): the fast tests decode three HT-mixed starts of known MCS / LENGTH / short GI at 30 and 10 dB
+  in the model and check the CRC-8 against every single-bit flip; the slow one runs the Verilated
+  WifiApRx(csi=True, htsig=True) against the model, report and source-52 words.
 
 ## Not done / open
 
@@ -554,7 +581,7 @@ receiver and the DSSS receiver.
 - Weak-signal behaviour on air with strong interferers: clipping is flagged (EOF bit 17, header bit 5) but not acted
   on.
 - DSSS (1 and 2 Mbit/s) is a separate receiver (DSSS_NOTES.md); CCK payloads are not received.
-- HT is detected only; there is no HT-SIG decode (so the channel-state reports carry no HT-SIG word). HE frames look like legacy frames with a failing data decode
+- HT is detected only; HT-SIG is decoded only with `htsig=True`, for the channel-state reports. HE frames look like legacy frames with a failing data decode
   (RL-SIG is not tested).
 - The sensitivity figures come from the model (bit-exact with the RTL). The RTL has seen AWGN down to 8 dB in the
   word-match tests, not a full sweep.

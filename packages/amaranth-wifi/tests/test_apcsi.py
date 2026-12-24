@@ -224,3 +224,94 @@ def test_rtl_csi_with_build_options(rotator, cap):
     assert len(records(mw)) >= 8
     assert [x for x in last_csi() if (x >> 24) & 3 != 3] == mw
     assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)
+
+
+# ------------------------------------------------------------------------------------------------ HT-SIG (htsig=True)
+HCFG = ax.Cfg(block=CFG.block, nblk=CFG.nblk, gate_snr=CFG.gate_snr, gate_cfo=CFG.gate_cfo, htsig=True)
+
+
+def ht_stream(snr=30, seed=3):
+    """Legacy frames around three HT-mixed starts (synth.tx_ht: MCS, HT LENGTH and short GI known). Their L-SIG
+    LENGTHs are short: the receiver stays busy for the air time L-SIG names, longer than tx_ht's few symbols."""
+    rng = np.random.default_rng(seed)
+    frames = [(sim.rand_psdu(rng, 60), 6, 20), (synth.tx_ht(40, mcs=5, seed=1), 6, -10),
+              (sim.rand_psdu(rng, 100), 24, 5), (synth.tx_ht(20, mcs=3, seed=2), 6, 10),
+              (synth.tx_ht(14, mcs=0, seed=5), 6, -20), (sim.rand_psdu(rng, 30), 54, -5)]
+    i, q, _ = sim.stream(frames, snr_db=snr, seed=seed)
+    return frames, i, q
+
+
+def tx_ht_fields(mcs, seed):
+    """What synth.tx_ht(..., mcs, seed) puts in HT-SIG."""
+    hl = int(np.random.default_rng(seed).integers(100, 2000))
+    return {"mcs": mcs, "cbw40": 0, "length": hl, "smoothing": 1, "not_sounding": 1, "aggregation": 0, "stbc": 0,
+            "fec": 0, "sgi": seed & 1, "ness": 0, "crc_ok": True}
+
+
+def test_htsig_fields_and_crc():
+    """htsig_fields on bits built from the standard's layout: every field, and the CRC-8 failing on any flipped bit
+    of 0-41."""
+    from amaranth_wifi import model as fm
+    s1 = [(5 >> i) & 1 for i in range(7)] + [1] + [(1234 >> i) & 1 for i in range(16)]
+    s2 = [0, 1, 1, 1, 0, 1, 1, 0, 1, 0]                  # smoothing 0, not sounding 1, aggregation 1, STBC 2, LDPC, Ness 1
+    bits = np.array(s1 + s2 + list(fm.crc8_htsig(np.array(s1 + s2, np.uint8))) + [0] * 6, np.uint8)
+    h = ax.htsig_fields(bits)
+    assert {k: v for k, v in h.items() if k != "bits"} == {
+        "mcs": 5, "cbw40": 1, "length": 1234, "smoothing": 0, "not_sounding": 1, "aggregation": 1, "stbc": 2,
+        "fec": 1, "sgi": 0, "ness": 1, "crc_ok": True}
+    assert ax.htsig_word(h) == (5 << 17) | (1 << 16) | (2 << 14) | (1 << 12) | (1 << 11) | (1 << 10) | (1 << 9) | (1 << 6)
+    for k in range(42):
+        b = bits.copy(); b[k] ^= 1
+        assert not ax.htsig_fields(b)["crc_ok"]
+
+
+@pytest.mark.parametrize("snr", (30, 10))
+def test_htsig_model(snr):
+    """Cfg(htsig=True): every HT start decodes to the fields synth.tx_ht sent with a good CRC; the report's word 3 is
+    htsig_word and the EOF counts HT LENGTH; every other word (and every legacy record) is the htsig=False one."""
+    frames, i, q = ht_stream(snr)
+    out0, _ = ax.receiver(i, q, CFG)
+    out1, _ = ax.receiver(i, q, HCFG)
+    ht = [r for r in out1 if r.emit and r.ht]
+    assert len(ht) == 3
+    for r, (mcs, seed) in zip(ht, ((5, 1), (3, 2), (0, 5))):
+        assert {k: v for k, v in r.ht_sig.items() if k != "bits"} == tx_ht_fields(mcs, seed)
+    assert all(r.ht_sig is None for r in out1 if not r.ht)
+    r0, r1 = records(ax.csi_words(out0, chan=1)), records(ax.csi_words(out1, chan=1))
+    assert len(r0) == len(r1) == len(frames)
+    k = 0
+    for a, b, r in zip(r0, r1, ax.csi_select(out1)):
+        if r.fmt == "ht":
+            h = ht[k]; k += 1
+            assert a[3] & 0xFFFFFF == 0 and b[3] & 0xFFFFFF == ax.htsig_word(h.ht_sig)
+            assert a[-1] & 0xFFFF == 0 and b[-1] & 0xFFFF == h.ht_sig["length"]
+            assert a[:3] + a[4:-1] == b[:3] + b[4:-1]
+        else:
+            assert a == b
+    assert ax.emitted_words(out0) == ax.emitted_words(out1)
+
+
+def test_htsig_needs_csi_and_default_is_off():
+    from amaranth_wifi.aprx import WifiApRx
+    from amaranth_wifi.ap import WifiAp
+    with pytest.raises(AssertionError):
+        WifiApRx(htsig=True)
+    with pytest.raises(AssertionError):
+        WifiAp(rx_htsig=True)
+    assert WifiApRx(csi=True).htsig is False and ax.Cfg().htsig is False
+
+
+@pytest.mark.slow
+@need_v
+@pytest.mark.parametrize("snr,seed", ((30, 3), (10, 4)))
+def test_rtl_htsig_matches_model(snr, seed):
+    """WifiApRx(csi=True, htsig=True): report words (word 3 = the HT-SIG fields, EOF byte count = HT LENGTH) and
+    source-52 words equal the model with Cfg(htsig=True)."""
+    from amaranth_wifi.vaprx.run import run_array, last_csi
+    frames, i, q = ht_stream(snr, seed)
+    out, _ = ax.receiver(i, q, HCFG)
+    assert sum(1 for r in out if r.emit and r.ht and r.ht_sig["crc_ok"]) == 3
+    w, ev, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, tail=20000, csi=True, htsig=True)
+    mw = ax.csi_words(out, chan=1)
+    assert [x for x in last_csi() if (x >> 24) & 3 != 3] == mw
+    assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)

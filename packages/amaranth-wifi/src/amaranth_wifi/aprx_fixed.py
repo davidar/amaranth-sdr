@@ -235,6 +235,7 @@ class Frame:
     length: int = 0
     sig_bits: np.ndarray | None = None
     ht: bool = False
+    ht_sig: dict | None = None       # Cfg(htsig=True): the HT-SIG fields of an HT frame (htsig_fields)
     over_cap: bool = False           # L-SIG names a rate above max_rate: reported, not decoded (EOF bit 12)
     nsym: int = 0
     end: int = 0                     # y index one past the last OFDM sample (from L-SIG)
@@ -275,6 +276,7 @@ class Cfg:
     gain: int = 0                                 # gain tag copied into word 3
     rotator: str = "cordic"                       # build option WifiApRx(rotator=): "cordic" or "mult"
     max_rate: int = 54                            # build option WifiApRx(max_rate=): highest rate decoded
+    htsig: bool = False                           # build option WifiApRx(htsig=): HT-SIG decode for the reports
 
 
 # ------------------------------------------------------------------------------------------------- MAC header rules
@@ -505,6 +507,19 @@ class Processor:
             sv = self.demap(x, y, bpsc)
             d["ph"].append(ph); d["soft"].append(sv)
             allsoft.append(self.deint(sv, bpsc))
+        if r.ht and cfg.htsig:
+            # HT-SIG: symbols 1 and 2 on the quadrature axis, one terminated Viterbi pass of 48 steps, CRC-8
+            soft = []
+            for s in (1, 2):
+                st = s0 + 80 * s
+                wr, wi = self.wsym(t, st, inc)
+                sl_s = fx.s32((e * (7 + 5 * s)) & M32)
+                ph = self.phase(wr, wi, fx.PILOT_POL[s], sl_s)
+                x, y = self.rotate(wr, wi, ph, sl_s)
+                clip |= self.railhit(t + st, t + st + 64)
+                soft.append(self.deint(self.demap(y, x, 1), 1))
+            d["ht_soft"] = soft
+            r.ht_sig = htsig_fields(np.array(viterbi(np.concatenate(soft)), np.uint8))
         r.clip = clip
         if r.ht:
             return r
@@ -525,6 +540,27 @@ class Processor:
         r.fcs_ok = length >= 4 and crc == fx.CRC_MAGIC
         r.to_us, r.match, r.group, r.ack_req, r.ra = mac_rules(psdu, r.fcs_ok, cfg.addrs)
         return r
+
+
+# ------------------------------------------------------------------------------------------------- HT-SIG
+def htsig_fields(bits):
+    """The fields of the 48 decoded HT-SIG bits (IEEE Std 802.11-2024 19.3.9.4.3: HT-SIG1 bits 0-23, HT-SIG2 24-47;
+    CRC-8 over bits 0-33 in bits 34-41)."""
+    b = [int(v) for v in bits[:48]]
+    num = lambda lo, n: sum(b[lo + i] << i for i in range(n))
+    return {"mcs": num(0, 7), "cbw40": b[7], "length": num(8, 16), "smoothing": b[24], "not_sounding": b[25],
+            "aggregation": b[27], "stbc": num(28, 2), "fec": b[30], "sgi": b[31], "ness": num(32, 2),
+            "crc_ok": bool(np.array_equal(fm.crc8_htsig(np.array(b[:34], np.uint8)), np.array(b[34:42], np.uint8))),
+            "bits": b}
+
+
+def htsig_word(h):
+    """The report's word 3 payload for HT-SIG fields `h` (fixed.record_words: [23:17] MCS, [16] CBW 40, [15:14] STBC,
+    [13] short GI, [12] CRC ok; this receiver adds [11] aggregation, [10] FEC coding (1 = LDPC), [9] not sounding,
+    [8] smoothing, [7:6] Ness)."""
+    return ((h["mcs"] << 17) | (h["cbw40"] << 16) | (h["stbc"] << 14) | (h["sgi"] << 13) | (int(h["crc_ok"]) << 12)
+            | (h.get("aggregation", 0) << 11) | (h.get("fec", 0) << 10) | (h.get("not_sounding", 0) << 9)
+            | (h.get("smoothing", 0) << 8) | (h.get("ness", 0) << 6))
 
 
 # ------------------------------------------------------------------------------------------------- fast Viterbi
@@ -679,17 +715,20 @@ def csi_rec(r: Frame) -> fx.Rec:
       * t_ltf is this receiver's LTF1 window (i1 from the three-level correlation, BACKOFF 4); H is the FFT of that
         window, so H and the SOF timestamp agree with each other exactly as in the CSI receiver;
       * H, csi_exp, mean_log, SNR and CFO use fixed.py's formulas on that window (bit for bit the same steps);
-      * format is 1 (HT) when the QBPSK test on symbol 1 says HT, else 0 (legacy): there is no HE test and no HT-SIG
-        decode, so word 3 is always 0 (fixed.py: format 1 needs a good HT-SIG CRC; 2 = HE);
+      * format is 1 (HT) when the QBPSK test on symbol 1 says HT, else 0 (legacy): there is no HE test (fixed.py:
+        format 1 needs a good HT-SIG CRC; 2 = HE); word 3 is 0 unless Cfg(htsig=True) (WifiApRx(htsig=True)) decoded
+        HT-SIG, then htsig_word (fields reported whether or not the CRC passed: bit 12 says) and an HT frame's byte
+        count is HT-SIG LENGTH when the CRC passed;
       * clipped_ltf is the rail flag of the LTF and L-SIG FFT windows (header bit 5 of the frame words), clipped
         that of every FFT window fetched (EOF bit 17), where fixed.py scans [t_ltf - 32, t_ltf + 128) and the whole
         frame;
       * every rate is decoded, so PSDU bytes 0-23 come with every FCS-good legacy frame (fixed.py: 6 and 9 Mbit/s
         only) and nbytes is LENGTH for every legacy frame (0 for HT)."""
     rec = fx.Rec(t=r.t, t_ltf=r.t_ltf, i1=r.i1, inc=r.inc, cfo20=r.cfo20, snr_q=r.snr_q, rate=r.rate, length=r.length,
-                 parity_ok=True, sig_ok=True, fmt="ht" if r.ht else "legacy", ht=None, H=r.H, csi_exp=r.csi_exp,
+                 parity_ok=True, sig_ok=True, fmt="ht" if r.ht else "legacy", ht=r.ht_sig, H=r.H, csi_exp=r.csi_exp,
                  mean_log=r.mean_log, clipped_ltf=r.clip_hdr, clipped=r.clip,
-                 psdu=None if r.ht or r.over_cap else r.psdu, fcs_ok=r.fcs_ok, nbytes=0 if r.ht else r.length)
+                 psdu=None if r.ht or r.over_cap else r.psdu, fcs_ok=r.fcs_ok,
+                 nbytes=(r.ht_sig["length"] if r.ht_sig and r.ht_sig["crc_ok"] else 0) if r.ht else r.length)
     return rec
 
 
