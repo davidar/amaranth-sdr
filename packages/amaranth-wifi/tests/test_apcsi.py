@@ -204,3 +204,23 @@ def test_wificsi_deprecated():
     from amaranth_wifi.wifirx import WifiCsi
     with pytest.warns(DeprecationWarning, match="WifiApRx\\(csi=True\\)"):
         WifiCsi()
+
+
+@pytest.mark.slow
+@need_v
+@pytest.mark.parametrize("rotator,cap", (("mult", 54), ("mult", 24)))
+def test_rtl_csi_with_build_options(rotator, cap):
+    """WifiApRx(csi=True) with the resource trades (APRX_NOTES "Build options"): report words and source-52 words
+    equal the model with the same options; a frame above max_rate still gets its report (L-SIG, H, no PSDU)."""
+    from amaranth_wifi.vaprx.run import run_array, last_csi
+    frames, i, q = mixed_stream(30, 7, 15)
+    cfg = ax.Cfg(block=CFG.block, nblk=CFG.nblk, gate_snr=CFG.gate_snr, gate_cfo=CFG.gate_cfo, rotator=rotator,
+                 max_rate=cap)
+    out, _ = ax.receiver(i, q, cfg)
+    assert sum(r.over_cap for r in out) == sum(r.rate > cap for r in out if r.emit)
+    w, ev, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, tail=20000, csi=True, rotator=rotator,
+                         max_rate=cap)
+    mw = ax.csi_words(out, chan=1)
+    assert len(records(mw)) >= 8
+    assert [x for x in last_csi() if (x >> 24) & 3 != 3] == mw
+    assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)

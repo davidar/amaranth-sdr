@@ -128,9 +128,9 @@ def sat(v, lo, hi):
 
 class ApProc(wiring.Component):
     def __init__(self, debug=False, out_depth=512, source=SRC, csi=False, csi_source=ax.CSI_SRC, csi_depth=512,
-                 rotator="cordic"):
-        assert rotator in ax.ROTATORS
-        self.rotator = rotator
+                 rotator="cordic", max_rate=54):
+        assert rotator in ax.ROTATORS and max_rate in ax.MAX_RATES
+        self.rotator, self.max_rate = rotator, max_rate
         self.debug = debug
         self.source = source
         self.out_depth = out_depth
@@ -165,6 +165,8 @@ class ApProc(wiring.Component):
                 m.d.comb += [self.dbg_stb.eq(1), self.dbg_code.eq(code), self.dbg_val.eq(val)]
 
         mult = self.rotator == "mult"
+        capped = self.max_rate < 54
+        mbpsc = ax.max_bpsc(self.max_rate)
         if mult:
             # rotator="mult" (aprxrot.py): rotations on a table + DSP complex multiplier, angles on a serial CORDIC,
             # magnitudes approximated; each use site below names the unit that does its job
@@ -175,7 +177,7 @@ class ApProc(wiring.Component):
             m.submodules.cordic = cor = Cordic(20, 31, tag_width=7)
             rot_u = ang_u = mag_u = cor
         m.submodules.fft = fft = Fft(64, fx.FFT_IN)
-        m.submodules.vit = vit = ViterbiRt()
+        m.submodules.vit = vit = ViterbiRt(acs=ax.VIT_ACS[self.max_rate]) if capped else ViterbiRt()
         m.submodules.derot = der = NcoMix(16, ZW, 16, +1, True, True)
         if mult:
             m.d.comb += [rot_u.stb_in.eq(0), ang_u.stb_in.eq(0), mag_u.stb_in.eq(0)]
@@ -277,9 +279,14 @@ class ApProc(wiring.Component):
         ww = wram.write_port(); wr = wram.read_port()
         m.submodules.wtab = wtab = memory.Memory(shape=19, depth=64, init=[])
         wtw = wtab.write_port(); wtr = wtab.read_port(domain="comb")
-        m.submodules.soft = softm = memory.Memory(shape=48, depth=128, init=[])
+        m.submodules.soft = softm = memory.Memory(shape=8 * mbpsc, depth=128, init=[])
         sow = softm.write_port(); sor = softm.read_port()
-        m.submodules.rom = romm = memory.Memory(shape=9, depth=1024, init=ROM + [0] * (1024 - len(ROM)))
+        if capped:                      # only the interleaver tables of the modulations up to max_rate
+            rom_ = ROM[:ROM_BASE[BPSC_CODE[mbpsc]] + 48 * mbpsc]
+            rom_d = 1 << (len(rom_) - 1).bit_length()
+            m.submodules.rom = romm = memory.Memory(shape=9, depth=rom_d, init=rom_ + [0] * (rom_d - len(rom_)))
+        else:
+            m.submodules.rom = romm = memory.Memory(shape=9, depth=1024, init=ROM + [0] * (1024 - len(ROM)))
         romr = romm.read_port()
         for p in (zw, xw, sw_, dw, hw_, ww, wtw, sow):
             m.d.comb += p.en.eq(0)
@@ -308,6 +315,7 @@ class ApProc(wiring.Component):
         nsym = Signal(13); end = Signal(IDX)
         ph_t1 = Signal(32)
         clip_hdr = Signal(); ht = Signal()
+        over = Signal() if capped else None        # max_rate: this frame's rate is above it (EOF bit 12)
         ire = Signal(38); iim = Signal(38)
         bpsc_c = Signal(2); cr_c = Signal(2); nsteps = Signal(16)
         frames = Signal(16); fcs_oks = Signal(16); sig_fails = Signal(16); weak = Signal(16); trunc_cnt = Signal(16)
@@ -488,8 +496,13 @@ class ApProc(wiring.Component):
                 xs = rot_u.x >> 14; ys = rot_u.y >> 14
                 m.d.sync += [ire.eq(ire + xs * xs), iim.eq(iim + ys * ys)]
         with m.If(d1_v):
-            m.d.sync += [d2_v.eq(1), d2_n.eq(d1_n), d2_x.eq(d1_x), d2_y.eq(d1_y),
-                         d2_t16.eq((d1_w * ax.C16) >> 4), d2_t64.eq((d1_w * ax.C64) >> 4)]
+            if mbpsc == 6:
+                m.d.sync += [d2_v.eq(1), d2_n.eq(d1_n), d2_x.eq(d1_x), d2_y.eq(d1_y),
+                             d2_t16.eq((d1_w * ax.C16) >> 4), d2_t64.eq((d1_w * ax.C64) >> 4)]
+            else:                       # max_rate: no 64-QAM threshold (and no 16-QAM one below 18 Mbit/s)
+                m.d.sync += [d2_v.eq(1), d2_n.eq(d1_n), d2_x.eq(d1_x), d2_y.eq(d1_y)]
+                if mbpsc == 4:
+                    m.d.sync += d2_t16.eq((d1_w * ax.C16) >> 4)
         ssm = Signal(5)
         adj = Array([C(0, 2), C(0, 2), C(1, 2), C(2, 2)])[sym_bpsc]
         m.d.comb += ssm.eq(Mux(sym_ss > adj, sym_ss - adj, 0))
@@ -518,10 +531,12 @@ class ApProc(wiring.Component):
                     m.d.comb += wd.eq(v["nx"])
                 with m.Case(1):
                     m.d.comb += wd.eq(Cat(v["nx"], v["ny"]))
-                with m.Case(2):
-                    m.d.comb += wd.eq(Cat(v["nx"], v["x16"], v["ny"], v["y16"]))
-                with m.Case(3):
-                    m.d.comb += wd.eq(Cat(v["nx"], v["x64"], v["xx64"], v["ny"], v["y64"], v["yy64"]))
+                if mbpsc >= 4:
+                    with m.Case(2):
+                        m.d.comb += wd.eq(Cat(v["nx"], v["x16"], v["ny"], v["y16"]))
+                if mbpsc == 6:
+                    with m.Case(3):
+                        m.d.comb += wd.eq(Cat(v["nx"], v["x64"], v["xx64"], v["ny"], v["y64"], v["yy64"]))
             m.d.sync += [d3_v.eq(1), d3_n.eq(d2_n), d3_w.eq(wd)]
         with m.If(d3_v):
             m.d.comb += [sow.addr.eq(Cat(d3_n, sym_bank)), sow.data.eq(d3_w), sow.en.eq(1)]
@@ -633,7 +648,10 @@ class ApProc(wiring.Component):
             m.d.comb += clr_full.eq(Mux(fd_bank, 2, 1))
             m.d.sync += fd_bank.eq(~fd_bank)
         vval = Signal(signed(8))
-        m.d.comb += vval.eq(sor.data.word_select(f2_lane, 8).as_signed())
+        if mbpsc == 6:
+            m.d.comb += vval.eq(sor.data.word_select(f2_lane, 8).as_signed())
+        else:
+            m.d.comb += vval.eq(Cat(sor.data, C(0, 48 - 8 * mbpsc)).word_select(f2_lane, 8).as_signed())
         push = Signal(); pa = Signal(signed(8)); pb = Signal(signed(8))
         m.d.comb += [push.eq(0), pa.eq(0), pb.eq(0)]
         with m.If(f2_v):
@@ -1069,6 +1087,15 @@ class ApProc(wiring.Component):
                         with m.Case(k_):
                             m.d.comb += [nd.eq(NIB_NDBPS[k_]), bc.eq(BPSC_CODE[NIB_BPSC[k_]]), cc.eq(NIB_CR[k_])]
                 m.d.sync += [mul_acc.eq(nd), bpsc_c.eq(bc), cr_c.eq(cc)]
+                if capped:
+                    above = Signal()
+                    m.d.comb += above.eq(0)
+                    with m.Switch(n_):
+                        for k_ in NIB_BPSC:
+                            if ax.NIB_RATE[k_] > self.max_rate:
+                                with m.Case(k_):
+                                    m.d.comb += above.eq(1)
+                    m.d.sync += over.eq(above)
                 with m.If(~ok):
                     m.d.sync += [busy.eq(t + 400), busy_ok.eq(1), sig_fails.eq(sig_fails + 1), busy_pre.eq(0)]
                     m.next = "IDLE"
@@ -1112,6 +1139,9 @@ class ApProc(wiring.Component):
                 with m.If(hdr_k == 3):
                     with m.If(ht):
                         m.next = "HTEND"
+                    if capped:
+                        with m.Elif(over):
+                            m.next = "OCEND"
                     with m.Elif(~hdr6):
                         m.next = "DGO"
                     with m.Else():
@@ -1162,14 +1192,24 @@ class ApProc(wiring.Component):
                 emit(1, ((end << 1) + end + self.ts_base)[:24])
                 m.d.sync += [ht_cnt.eq(ht_cnt + 1), bs_nb.eq(0), fc0.eq(0), trunc.eq(0)]
                 m.next = "EOF"
+            if capped:
+                with m.State("OCEND"):           # rate above max_rate: header, end timestamp, EOF, no bytes
+                    emit(1, ((end << 1) + end + self.ts_base)[:24])
+                    m.d.sync += [bs_nb.eq(0), fc0.eq(0), trunc.eq(0)]
+                    m.next = "EOF"
             with m.State("EOF"):
                 fok = (length >= 4) & (bs_crc == fx.CRC_MAGIC) & ~ht & ~ovf_frame
+                if capped:
+                    fok = fok & ~over
                 hit = Signal(4)
                 for k_ in range(4):
                     m.d.comb += hit[k_].eq(self.addr_ok[k_] & (self.addr[48 * k_:48 * k_ + 48] == a1))
                 to_us = (length >= 10) & hit.any() & ~ht
                 slot = Mux(hit[0], 0, Mux(hit[1], 1, Mux(hit[2], 2, 3)))
                 group = (length >= 10) & a1[0] & ~ht
+                if capped:
+                    to_us = to_us & ~over
+                    group = group & ~over
                 ftype = fc0[2:4]; sub = fc0[4:8]
                 q30 = fc1[:2] == 3
                 qb = Mux(q30, qos30, qos24)
@@ -1191,7 +1231,7 @@ class ApProc(wiring.Component):
                                  csi.nib.eq(nib), csi.length.eq(length), csi.ht.eq(ht), csi.clip_hdr.eq(clip_hdr),
                                  csi.clip.eq(clip_acc), csi.csi_exp.eq(csi_exp), csi.msum.eq(csi_msum),
                                  csi.fcs_ok.eq(fok), csi.ovf.eq(ovf_frame)]
-                emit(2, Cat(bs_nb, C(0, 2), Mux(to_us, slot, 0), ovf_frame, clip_acc, ht, trunc, group, ackr,
+                emit(2, Cat(bs_nb, Cat(over, C(0, 1)) if capped else C(0, 2), Mux(to_us, slot, 0), ovf_frame, clip_acc, ht, trunc, group, ackr,
                             to_us, fok))
                 m.d.sync += [rx_end_r.eq(1), dphase.eq(0)]
                 m.d.sync += [self.rx_fcs_ok.eq(fok), self.rx_to_us.eq(to_us), self.rx_ack_req.eq(ackr),
@@ -1221,15 +1261,20 @@ class WifiApRx(wiring.Component):
 
     def __init__(self, block=fx.FLOOR_BLOCK, nblk=fx.FLOOR_NBLK, debug=False, ap_ports=False, opcode=CMD_AP,
                  source=SRC, csi=False, csi_opcode=ax.CSI_OPCODE, csi_source=ax.CSI_SRC, csi_en_reset=1,
-                 rotator="cordic"):
-        # A build option that trades sensitivity for resources (APRX_NOTES "Build options"); the defaults
+                 rotator="cordic", max_rate=54):
+        # Build options that trade sensitivity or rates for resources (APRX_NOTES "Build options"); the defaults
         # are the full receiver and their netlist is unchanged by the options' existence.
         # rotator: "cordic" (default) = one pipelined CORDIC for every rotation, angle and magnitude; "mult" = a
         # sine/cosine table in block RAM with a DSP complex multiplier for the rotations, a serial CORDIC for the
         # angles and an approximate magnitude for the timing argmax and the report's mean |H| (aprxrot.py): fewer
         # LUTs and flip-flops for 6 more DSP48 and one RAMB36, and receives within the sweep's resolution of the default.
+        # max_rate: the highest legacy rate decoded (6 .. 54, default 54 = all eight). A frame above it is reported
+        # (header words, end timestamp, EOF bit 12, no bytes) and the receiver stays busy for its air time; the
+        # Viterbi decoder folds to fewer add-compare-selects per clock (aprx_fixed.VIT_ACS) and the demapper drops
+        # the modulations above it.
         assert rotator in ax.ROTATORS, rotator
-        self.rotator = rotator
+        assert max_rate in ax.MAX_RATES, max_rate
+        self.rotator, self.max_rate = rotator, max_rate
         # opcode: the command words' [31:24] this receiver answers; source: the 6-bit tag in [31:26] of its words.
         self.opcode, self.source = opcode, source
         # csi: channel-state reports (APRX_NOTES "Channel-state reports"): the former CSI receiver's records, built
@@ -1337,7 +1382,8 @@ class WifiApRx(wiring.Component):
             if not self.ap_ports:
                 run = Signal()
                 m.d.comb += run.eq(en & c_en)
-        core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source, self.rotator)
+        core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source, self.rotator,
+                     self.max_rate)
         m.submodules.core = ResetInserter(~run)(core)
         if self.csi:
             m.d.comb += [core.csi_en.eq(c_en), core.csi_chan.eq(c_chan), core.csi_min_snr.eq(c_snr),
@@ -1367,9 +1413,10 @@ class WifiApRx(wiring.Component):
 
 
 class _Core(Elaboratable):
-    def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC, rotator="cordic"):
+    def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC, rotator="cordic",
+                 max_rate=54):
         self.block, self.nblk, self.debug, self.source = block, nblk, debug, source
-        self.rotator = rotator
+        self.rotator, self.max_rate = rotator, max_rate
         self.csi, self.csi_source = csi, csi_source
         if csi:
             for n, w in (("csi_word", 32), ("csi_valid", 1), ("csi_ready", 1), ("csi_en", 1), ("csi_chan", 3),
@@ -1390,8 +1437,8 @@ class _Core(Elaboratable):
         m = Module()
         m.submodules.front = fr = WifiFront(self.block, self.nblk, thr_port=True)
         opt = {}
-        if self.rotator != "cordic":
-            opt = dict(rotator=self.rotator)
+        if self.rotator != "cordic" or self.max_rate != 54:
+            opt = dict(rotator=self.rotator, max_rate=self.max_rate)
         if self.csi:
             m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, csi=True, csi_source=self.csi_source,
                                             **opt)

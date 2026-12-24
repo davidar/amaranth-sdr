@@ -8,16 +8,17 @@ from .._vtools import npy_data_offset
 from .build import build_exe
 
 
-def run_array(iq, block=1024, nblk=6, debug=False, tail=20000, cmds=(), csi=False, csi_hold=0, rotator="cordic"):
-    exe = build_exe(block, nblk, debug, csi=csi, rotator=rotator)
+def run_array(iq, block=1024, nblk=6, debug=False, tail=20000, cmds=(), csi=False, csi_hold=0, rotator="cordic",
+              max_rate=54):
+    exe = build_exe(block, nblk, debug, csi=csi, rotator=rotator, max_rate=max_rate)
     with tempfile.TemporaryDirectory() as d:
         src = os.path.join(d, "in.bin"); np.ascontiguousarray(iq, dtype=np.int16).tofile(src)
         return _run(exe, src, 0, len(iq), d, tail, cmds, debug, csi, csi_hold)
 
 
 def run_file(path, start, count, block=16384, nblk=8, debug=False, tail=0, cmds=(), workdir=None, csi=False,
-             csi_hold=0, rotator="cordic"):
-    exe = build_exe(block, nblk, debug, csi=csi, rotator=rotator)
+             csi_hold=0, rotator="cordic", max_rate=54):
+    exe = build_exe(block, nblk, debug, csi=csi, rotator=rotator, max_rate=max_rate)
     off = npy_data_offset(path) + 4 * start
     with tempfile.TemporaryDirectory(dir=workdir) as d:
         return _run(exe, path, off, count, d, tail, cmds, debug, csi, csi_hold)

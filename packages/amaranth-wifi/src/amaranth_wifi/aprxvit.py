@@ -15,6 +15,13 @@ from state 0 starts each time 128 steps beyond the last emitted bit are stored; 
 the 64 oldest undecided bits. `finish` waits for every step and traceback, then traces back from state 0 (the frame
 is terminated by its tail bits) and emits the rest. Bits leave in order on bit/bit_stb; `done` pulses after the last.
 Bits are written into a 512-entry bit RAM by step index and read out in order once a traceback has completed them.
+
+ViterbiRt(acs=N), N in 4, 8, 16, 32 (a build option of WifiApRx(max_rate=), aprx_fixed.VIT_ACS): the trellis step is
+folded over 64 / N clocks, N add-compare-selects per clock (N / 2 predecessor pairs, each giving states j and
+j + 32). The new metrics and decisions of the step's earlier groups wait in a second register bank and all 64 are
+committed with the last group, so the arithmetic, the decisions and the bits are the same as with 64 (the same
+golden). Sustained rate: one step per 64 / N clocks (the traceback's two clocks per bit run beside it), so N = 16
+decodes 96 steps (a 24 Mbit/s symbol) in 384 of the symbol's 480 clocks.
 """
 from amaranth import *
 from amaranth.lib import wiring, memory
@@ -31,8 +38,10 @@ CW = 17                      # step counters (a frame has at most 16 + 8 x 4095 
 
 
 class ViterbiRt(wiring.Component):
-    def __init__(self, soft_width=8):
+    def __init__(self, soft_width=8, acs=64):
+        assert acs in (4, 8, 16, 32, 64), acs
         self.sw = soft_width
+        self.acs = acs
         super().__init__({
             "start": In(1), "a": In(signed(soft_width)), "b": In(signed(soft_width)), "valid": In(1), "ready": Out(1),
             "finish": In(1),
@@ -65,7 +74,16 @@ class ViterbiRt(wiring.Component):
         nxt_trig = (n + 1)[:CW] == (trig + WIN + OUTL)[:CW]                 # this step completes a chunk
         room = ((n - trig)[:CW] < DEC_D - 8) & ((n - rd)[:CW] < OUT_D - 8)
         acs_go = Signal()
-        m.d.comb += acs_go.eq(av & ~(nxt_trig & pend) & room)
+        G = 64 // self.acs
+        if G == 1:
+            m.d.comb += acs_go.eq(av & ~(nxt_trig & pend) & room)
+        else:
+            # folded: a step starts (group 0) only when it may complete; the later groups follow on the next clocks
+            grp = Signal(range(G))
+            adv = Signal()
+            m.d.comb += [adv.eq(Mux(grp == 0, av & ~(nxt_trig & pend) & room, 1)), acs_go.eq(adv & (grp == G - 1))]
+            with m.If(adv):
+                m.d.sync += grp.eq(Mux(grp == G - 1, 0, grp + 1))
         m.d.comb += self.ready.eq((~av | acs_go) & ~fin & ~self.start)
         with m.If(self.valid & self.ready):
             m.d.sync += [A.eq(self.a), B.eq(self.b), av.eq(1)]
@@ -78,12 +96,38 @@ class ViterbiRt(wiring.Component):
                 m.d.comb += bm[(o0, o1)].eq((A if o0 > 0 else -A) + (B if o1 > 0 else -B))
         word = Signal(64)
         new = [Signal(W, name=f"nw{s}") for s in range(64)]
-        for j in range(32):
-            for inp, s in ((0, j), (1, j + 32)):
-                c0 = Signal(W, name=f"c0_{s}"); c1 = Signal(W, name=f"c1_{s}")
-                m.d.comb += [c0.eq(pm[2 * j] + bm[OUTS[2 * j][inp]]), c1.eq(pm[2 * j + 1] + bm[OUTS[2 * j + 1][inp]])]
-                d = wrapd(c1, c0) > 0
-                m.d.comb += [word[s].eq(d), new[s].eq(Mux(d, c1, c0))]
+        if G == 1:
+            for j in range(32):
+                for inp, s in ((0, j), (1, j + 32)):
+                    c0 = Signal(W, name=f"c0_{s}"); c1 = Signal(W, name=f"c1_{s}")
+                    m.d.comb += [c0.eq(pm[2 * j] + bm[OUTS[2 * j][inp]]), c1.eq(pm[2 * j + 1] + bm[OUTS[2 * j + 1][inp]])]
+                    d = wrapd(c1, c0) > 0
+                    m.d.comb += [word[s].eq(d), new[s].eq(Mux(d, c1, c0))]
+        else:
+            # lane l of group g serves j = g H + l (H = acs / 2): predecessors 2j, 2j + 1, new states j, j + 32
+            H = self.acs // 2
+            pn = [Signal(W, name=f"pn{s}") for s in range(64)]          # the step's metrics so far
+            dn = Signal(64)                                             # ... and its decisions
+            bmv = [bm[k] for k in ((1, 1), (1, -1), (-1, 1), (-1, -1))]
+            bidx = {(1, 1): 0, (1, -1): 1, (-1, 1): 2, (-1, -1): 3}
+            for l in range(H):
+                pe = Array(pm[2 * (g * H + l)] for g in range(G))[grp]
+                po = Array(pm[2 * (g * H + l) + 1] for g in range(G))[grp]
+                for inp in (0, 1):
+                    be = Array(C(bidx[OUTS[2 * (g * H + l)][inp]], 2) for g in range(G))[grp]
+                    bo = Array(C(bidx[OUTS[2 * (g * H + l) + 1][inp]], 2) for g in range(G))[grp]
+                    c0 = Signal(W, name=f"c0_{l}_{inp}"); c1 = Signal(W, name=f"c1_{l}_{inp}")
+                    m.d.comb += [c0.eq(pe + Array(bmv)[be]), c1.eq(po + Array(bmv)[bo])]
+                    d = Signal(name=f"d_{l}_{inp}"); nv = Signal(W, name=f"nv_{l}_{inp}")
+                    m.d.comb += [d.eq(wrapd(c1, c0) > 0), nv.eq(Mux(d, c1, c0))]
+                    for g in range(G):
+                        s = g * H + l + 32 * inp
+                        with m.If(adv & (grp == g)):
+                            m.d.sync += [pn[s].eq(nv), dn[s].eq(d)]
+                        if g == G - 1:                              # the last group goes straight to the commit
+                            m.d.comb += [new[s].eq(nv), word[s].eq(d)]
+                        else:
+                            m.d.comb += [new[s].eq(pn[s]), word[s].eq(dn[s])]
         m.d.comb += [dw.addr.eq(n[:8]), dw.data.eq(word), dw.en.eq(acs_go)]
         with m.If(acs_go):
             m.d.sync += [p.eq(q) for p, q in zip(pm, new)]
@@ -137,4 +181,6 @@ class ViterbiRt(wiring.Component):
             m.d.sync += [p.eq(0 if s == 0 else (-INIT) & 0xFFFF) for s, p in enumerate(pm)]
             m.d.sync += [n.eq(0), trig.eq(0), pend.eq(0), tb_act.eq(0), avail.eq(0), rd.eq(0), rd_v.eq(0), fin.eq(0),
                          final.eq(0), final_done.eq(0), av.eq(0)]
+            if G > 1:
+                m.d.sync += grp.eq(0)
         return m

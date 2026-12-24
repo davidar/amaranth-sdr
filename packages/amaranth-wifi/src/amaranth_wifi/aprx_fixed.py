@@ -140,6 +140,14 @@ ROT_SIN = [int(round(fx.CORDIC_K * (1 << ROT_SH) * math.sin(2 * math.pi * k / RO
 MAG_GAIN = 0.99383                  # mean of mag_approx over the angle (aprxrot.MagApprox)
 MEANLOG_OFF_MAG = int(round(math.log2(52 * MAG_GAIN) * 256))   # fx.MEANLOG_OFF for the approximate magnitudes
 
+# max_rate: the highest legacy rate decoded (default 54 = all). A frame whose L-SIG names a higher rate is reported
+# (header, end timestamp, EOF bit 12 "above max_rate", no bytes) and the receiver stays busy for its air time. The
+# Viterbi decoder folds to VIT_ACS[max_rate] add-compare-selects per clock (64 / ACS clocks per trellis step: at
+# most 384 of the 480 clocks per symbol), the demapper keeps only the modulations up to max_rate.
+MAX_RATES = (6, 9, 12, 18, 24, 36, 48, 54)
+VIT_ACS = {54: 64, 48: 32, 36: 32, 24: 16, 18: 16, 12: 8, 9: 8, 6: 4}
+
+
 def rot_table(x, y, z):
     """aprxrot.TableRotator on int64 arrays: K (x + jy) e^{jz} with the table's rounded phase, floor >> 16."""
     x = np.asarray(x, np.int64); y = np.asarray(y, np.int64)
@@ -154,6 +162,10 @@ def mag_approx(x, y):
     ax_ = np.abs(np.asarray(x, np.int64)); ay_ = np.abs(np.asarray(y, np.int64))
     L = np.maximum(ax_, ay_); S = np.minimum(ax_, ay_)
     return np.maximum(L, L - (L >> 3) + (S >> 1))
+
+
+def max_bpsc(max_rate):
+    return max(RATE_PARAMS[r][0] for r in RATE_PARAMS if r <= max_rate)
 
 
 # ------------------------------------------------------------------------------------------------- detector
@@ -223,6 +235,7 @@ class Frame:
     length: int = 0
     sig_bits: np.ndarray | None = None
     ht: bool = False
+    over_cap: bool = False           # L-SIG names a rate above max_rate: reported, not decoded (EOF bit 12)
     nsym: int = 0
     end: int = 0                     # y index one past the last OFDM sample (from L-SIG)
     busy: int = 0                    # the next candidate is taken only if t >= busy
@@ -261,6 +274,7 @@ class Cfg:
     nblk: int = fx.FLOOR_NBLK
     gain: int = 0                                 # gain tag copied into word 3
     rotator: str = "cordic"                       # build option WifiApRx(rotator=): "cordic" or "mult"
+    max_rate: int = 54                            # build option WifiApRx(max_rate=): highest rate decoded
 
 
 # ------------------------------------------------------------------------------------------------- MAC header rules
@@ -469,6 +483,9 @@ class Processor:
         r.nsym = -(-(16 + 8 * length + 6) // ndbps)
         r.end = t + i1 + 208 + 80 * r.nsym
         r.busy = r.end
+        if rate > cfg.max_rate:                      # above the build's cap: reported, busy for the air time
+            r.over_cap, r.clip = True, clip
+            return r
         nsteps = 16 + 8 * length + 6
         # ---- DATA symbols (symbol 1 also carries the HT format test when RATE is 6)
         allsoft = []
@@ -622,7 +639,7 @@ def frame_words(r: Frame, ts_base=0, gain=0):
          word(1, ((r.cfo20 & 0xFFFF) << 8) | (r.snr_q & 0xFF)),
          word(1, ((gain & 0xFF) << 16) | (r.rssi & 0xFFFF))]
     nb = 0
-    if not r.ht:
+    if not r.ht and not r.over_cap:
         b = bytes(r.psdu)
         nb = len(b)
         for q in range(0, nb, 3):
@@ -630,7 +647,8 @@ def frame_words(r: Frame, ts_base=0, gain=0):
             w.append(word(1, c[0] | (c[1] << 8) | (c[2] << 16)))
     w.append(word(1, 3 * r.end + ts_base))
     w.append(word(2, (int(r.fcs_ok) << 23) | (int(r.to_us) << 22) | (int(r.ack_req) << 21) | (int(r.group) << 20)
-                  | (int(r.ht) << 18) | (int(r.clip) << 17) | ((r.match & 3) << 14) | (nb & 0xFFF)))
+                  | (int(r.ht) << 18) | (int(r.clip) << 17) | ((r.match & 3) << 14) | (int(r.over_cap) << 12)
+                  | (nb & 0xFFF)))
     return w
 
 
@@ -671,7 +689,7 @@ def csi_rec(r: Frame) -> fx.Rec:
     rec = fx.Rec(t=r.t, t_ltf=r.t_ltf, i1=r.i1, inc=r.inc, cfo20=r.cfo20, snr_q=r.snr_q, rate=r.rate, length=r.length,
                  parity_ok=True, sig_ok=True, fmt="ht" if r.ht else "legacy", ht=None, H=r.H, csi_exp=r.csi_exp,
                  mean_log=r.mean_log, clipped_ltf=r.clip_hdr, clipped=r.clip,
-                 psdu=None if r.ht else r.psdu, fcs_ok=r.fcs_ok, nbytes=0 if r.ht else r.length)
+                 psdu=None if r.ht or r.over_cap else r.psdu, fcs_ok=r.fcs_ok, nbytes=0 if r.ht else r.length)
     return rec
 
 

@@ -620,10 +620,12 @@ class WifiAp(wiring.Component):
 
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, rx_opcode=None, rx_source=None,
                  opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, csi=False, csi_opcode=None,
-                 csi_source=None, csi_en_reset=1, rx_rotator="cordic"):
-        # rx_rotator: the OFDM receiver's resource trade (WifiApRx rotator, APRX_NOTES "Build options"); the default
-        # is the full receiver.
-        self.rx_rotator = rx_rotator
+                 csi_source=None, csi_en_reset=1, rx_rotator="cordic", rx_max_rate=54):
+        # rx_rotator / rx_max_rate: the OFDM receiver's resource trades (WifiApRx rotator / max_rate, APRX_NOTES
+        # "Build options"); the defaults are the full receiver. A max_rate below 54 also needs the host to keep
+        # the BSS's rates at or below it (Supported Rates, the clients' rate choice): the receiver reports the
+        # frames above it but cannot decode them.
+        self.rx_rotator, self.rx_max_rate = rx_rotator, rx_max_rate
         # rx_opcode / rx_source: the OFDM receiver's (WifiApRx defaults when None); opcodes / source: ApMac's.
         # csi: the OFDM receiver's channel-state reports (WifiApRx(csi=True); csi_opcode / csi_source: its defaults
         # 0x40 / 53 when None), on the word stream after the receiver's and ApMac's words. Off: netlist unchanged.
@@ -652,6 +654,8 @@ class WifiAp(wiring.Component):
                         if v is not None}, csi=True, csi_en_reset=self.csi_en_reset)
         if self.rx_rotator != "cordic":
             rkw["rotator"] = self.rx_rotator
+        if self.rx_max_rate != 54:
+            rkw["max_rate"] = self.rx_max_rate
         m.submodules.rx = rx = WifiApRx(ap_ports=True, **rkw)
         dsss_off = Signal()
         m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx())

@@ -1,6 +1,6 @@
 """Latency of the AP receiver RTL: last OFDM sample in -> rx_end strobe (Verilated WifiApRx, amaranth_wifi/vaprx).
 
-    python -m amaranth_wifi.aprxlat [--lengths 40,200,1500] [--snr 30] [--json out.json]
+    python -m amaranth_wifi.aprxlat [--lengths 40,200,1500] [--snr 30] [--json out.json] [--rotator mult] [--max-rate N]
 
 The stream is aprx_sim's (60 MS/s, 2 clocks per sample at 120 MHz). For each frame the last sample carrying the
 frame is start + 3 (400 + 80 nsym) - 1 at 60 MS/s; the driver feeds sample k at clock 5 + 2k, so the latency in
@@ -22,12 +22,13 @@ RATES = (6, 9, 12, 18, 24, 36, 48, 54)
 NDBPS = {6: 24, 9: 36, 12: 48, 18: 72, 24: 96, 36: 144, 48: 192, 54: 216}
 
 
-def measure(lengths=(40, 200, 1500), snr=30.0, seed=1, block=1024, nblk=6):
+def measure(lengths=(40, 200, 1500), snr=30.0, seed=1, block=1024, nblk=6, rotator="cordic", max_rate=54):
+    """Rows per (length, rate); with max_rate (a build option) only the rates up to it are measured."""
     from .vaprx.run import run_array
     rng = np.random.default_rng(seed)
-    frames = [(sim.rand_psdu(rng, n), r, 0) for n in lengths for r in RATES]
+    frames = [(sim.rand_psdu(rng, n), r, 0) for n in lengths for r in RATES if r <= max_rate]
     i, q, starts = sim.stream(frames, snr_db=snr, seed=seed)
-    _, ev, _ = run_array(np.stack([i, q], 1), block=block, nblk=nblk)
+    _, ev, _ = run_array(np.stack([i, q], 1), block=block, nblk=nblk, rotator=rotator, max_rate=max_rate)
     rows = []
     evs = list(ev)
     for (psdu, rate, _), s in zip(frames, starts):
@@ -50,8 +51,10 @@ def main(argv=None):
     ap.add_argument("--lengths", default="40,200,1500")
     ap.add_argument("--snr", type=float, default=30.0)
     ap.add_argument("--json")
+    ap.add_argument("--rotator", default="cordic", help="build option WifiApRx(rotator=)")
+    ap.add_argument("--max-rate", type=int, default=54, help="build option WifiApRx(max_rate=)")
     a = ap.parse_args(argv)
-    rows = measure(tuple(int(x) for x in a.lengths.split(",")), a.snr)
+    rows = measure(tuple(int(x) for x in a.lengths.split(",")), a.snr, rotator=a.rotator, max_rate=a.max_rate)
     for r in rows:
         print(r)
     if a.json:

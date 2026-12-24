@@ -295,6 +295,27 @@ def test_model_mult_all_rates():
         assert [r.cfo20 for r in ok] == [r.cfo20 for r in ref if r.status == "ok"]
 
 
+@pytest.mark.parametrize("cap", (24, 12))
+def test_model_max_rate(cap):
+    # frames above the cap: header + end timestamp + EOF bit 12, no bytes, busy for their air time; the frames
+    # at or below it decode exactly as without the cap
+    rng = np.random.default_rng(cap)
+    frames = [(sim.rand_psdu(rng, 100), r, 10 * (-1) ** k) for k, r in enumerate((54, 6, 36, 24, 48, 12, 18))]
+    i, q, full = run_model(frames, snr=30)
+    out, _ = ax.receiver(i, q, ax.Cfg(block=1024, nblk=6, max_rate=cap))
+    assert [r.rate for r in out] == [r.rate for r in full] == [f[1] for f in frames]
+    for r, f in zip(out, full):
+        assert r.over_cap == (r.rate > cap) and r.end == f.end and r.busy == f.busy
+        if r.over_cap:
+            assert not r.fcs_ok and r.psdu is None and not r.to_us
+        else:
+            assert r.fcs_ok and bytes(r.psdu) == bytes(f.psdu)
+    w = ax.emitted_words(out)
+    eofs = [x & 0xFFFFFF for x in w if (x >> 24) & 3 == 2]
+    assert [bool(e >> 12 & 1) for e in eofs] == [r.rate > cap for r in out]
+    assert all(e & 0xFFF == 0 for e, r in zip(eofs, out) if r.over_cap)
+
+
 def option_frames(seed):
     rng = np.random.default_rng(seed)
     return [(sim.rand_psdu(rng, 200), r, 20 * (-1) ** k) for k, r in enumerate(RATES)]
@@ -302,20 +323,20 @@ def option_frames(seed):
 
 @pytest.mark.slow
 @need_v
-@pytest.mark.parametrize("rotator", ("mult",))
-def test_rtl_options_match_model(rotator):
-    """The Verilated WifiApRx(rotator=) against the model with the same option, at 30 and 10 dB: words and rx_end
-    strobes."""
+@pytest.mark.parametrize("rotator,cap", (("mult", 54), ("cordic", 24), ("mult", 12)))
+def test_rtl_options_match_model(rotator, cap):
+    """The Verilated WifiApRx(rotator=, max_rate=) against the model with the same options, at 30 and 10 dB:
+    words and rx_end strobes."""
     from amaranth_wifi.vaprx.run import run_array
-    cfg = ax.Cfg(block=CFG.block, nblk=CFG.nblk, rotator=rotator)
+    cfg = ax.Cfg(block=CFG.block, nblk=CFG.nblk, rotator=rotator, max_rate=cap)
     for snr, seed in ((30, 31), (10, 32)):
         frames = option_frames(seed)
         i, q, out = run_model(frames, snr=snr, seed=seed, cfg=cfg)
-        w, ev, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, rotator=rotator)
+        w, ev, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, rotator=rotator, max_rate=cap)
         assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)
         assert len(ev) == sum(r.emit and not r.ht for r in out)
         if snr == 30:
-            assert sum(r.fcs_ok for r in out) == len(RATES)
+            assert sum(r.fcs_ok for r in out) == sum(r <= cap for r in RATES)
 
 
 @pytest.mark.slow

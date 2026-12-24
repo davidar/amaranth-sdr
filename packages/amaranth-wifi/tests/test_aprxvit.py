@@ -7,8 +7,8 @@ from amaranth_wifi.aprxvit import ViterbiRt
 from amaranth_wifi import aprx_fixed as ax
 
 
-def run(soft_frames, gap=0, seed=0):
-    dut = ViterbiRt()
+def run(soft_frames, gap=0, seed=0, acs=64):
+    dut = ViterbiRt() if acs == 64 else ViterbiRt(acs=acs)
     rng = np.random.default_rng(seed)
     got = []
     stats = {}
@@ -65,3 +65,17 @@ def test_viterbirt_gappy_input():
     got, _ = run(frames, gap=1, seed=3)
     for f, g in zip(frames, got):
         assert g == ax.viterbi(f)
+
+
+@pytest.mark.parametrize("acs", (32, 16, 8, 4))
+def test_viterbirt_folded_matches_model(acs):
+    # WifiApRx(max_rate=) folds the add-compare-select: same bits, 64 / acs clocks per step
+    rng = np.random.default_rng(acs)
+    frames = [rng.integers(-128, 128, 2 * n) for n in (24, 129, 300)]
+    got, st = run(frames, acs=acs)
+    for f, g in zip(frames, got):
+        assert g == ax.viterbi(f), len(f)
+    per = max(2, 64 // acs)
+    assert st["cycles"][-1] < per * 300 + 300
+    got, _ = run(frames[1:2], gap=1, seed=4, acs=acs)
+    assert got[0] == ax.viterbi(frames[1])
