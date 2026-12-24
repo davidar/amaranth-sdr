@@ -350,3 +350,29 @@ def test_dsss_frame_words():
     fr = b.decoded().frames
     assert len(fr) == 1 and fr[0]["bytes"] == psdu and fr[0]["rate"] == "2M" and fr[0]["fcs_ok"] and fr[0]["ra_match"]
     assert fr[0]["nbytes"] == len(psdu) and not fr[0]["trunc"]
+
+
+def test_dsss_frame_after_cck_header_only():
+    """The receiver's cck flag is an end flag (it holds the last frame's value): a CCK frame ended header-only, then
+    a 2 Mbit/s frame, then a decoded 11 Mbit/s frame. Each header's CCK bit and the octets follow the frame's own
+    rate, and only the header-only frame's EOF says so."""
+    psdu = bytes(range(20))
+
+    async def frame(b, ctx, dut, rate, data, hdr_only):
+        ctx.set(dut.d_rx_start, 1); ctx.set(dut.d_rate, rate); ctx.set(dut.d_nbytes, len(psdu))
+        await b.tick(); ctx.set(dut.d_rx_start, 0)
+        for x in data:
+            ctx.set(dut.d_byte_stb, 1); ctx.set(dut.d_byte, x); await b.tick(); ctx.set(dut.d_byte_stb, 0)
+            await b.tick(7)
+        ctx.set(dut.d_rx_end, 1); ctx.set(dut.d_fcs_ok, int(not hdr_only)); ctx.set(dut.d_cck, int(hdr_only))
+        await b.tick(); ctx.set(dut.d_rx_end, 0)
+        await b.tick(20)
+
+    async def f(b, ctx, dut):
+        await frame(b, ctx, dut, 3, b"", True)
+        await frame(b, ctx, dut, 1, psdu, False)
+        await frame(b, ctx, dut, 3, psdu, False)
+    _, b = run(f)
+    fr = b.decoded().frames
+    assert [(x["rate"], x["cck"], x["header_only"], x["bytes"]) for x in fr] == [
+        ("11M", True, True, b""), ("2M", False, False, psdu), ("11M", True, False, psdu)]

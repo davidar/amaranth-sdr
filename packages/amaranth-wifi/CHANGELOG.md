@@ -29,3 +29,7 @@ First release, split out of a private SDR project.
   transmitter with management-frame builders checked against the IEEE Std 802.11-2024 Annex I.1 example, an
   all-rate demodulator, a blind DSSS beacon reader; Verilator harnesses for the two OFDM receivers; air-recording
   tools.
+- `ApMac`: a DSSS frame's header CCK bit, the `dsss_cck` counter and the octet filter follow the frame's own rate.
+  They used the receiver's end flag, which still holds the previous frame's value at the next start, so the octets
+  of a frame after a header-only CCK frame were dropped from the word stream. EOF [20] keeps meaning "CCK header
+  only" (`ApWords` reports it as `header_only`).

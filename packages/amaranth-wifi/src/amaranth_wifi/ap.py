@@ -47,9 +47,10 @@ With WifiAp(csi=True) the OFDM receiver's channel-state reports (source 53, opco
 "Channel-state reports") follow on the same word stream, after the receiver's and ApMac's words.
 Words, source 50 (SRC_WAP; source 52 stays the OFDM receiver's frame words, aprx.py):
   DSSS frame: kind 0 start (`now` at the PLCP's end of the SFD window), kind 1 header [23:22] rate (0 1, 1 2, 2 5.5,
-  3 11 Mbit/s), [21] short, [20] CCK, [19:8] PSDU octets, [7:0] power (log2 of |y| x 8), kind 1 octets (three per word,
-  first in [7:0], none for CCK), kind 1 end (`now`), kind 2 EOF [23] FCS ok, [22] RA = slot 0, [21] ACK requested,
-  [20] CCK, [19] lost, [18] truncated, [11:0] octets sent.
+  3 11 Mbit/s), [21] short, [20] CCK (rate 5.5 or 11), [19:8] PSDU octets, [7:0] power (log2 of |y| x 8), kind 1
+  octets (three per word, first in [7:0]; none for a CCK frame the receiver does not decode), kind 1 end (`now`),
+  kind 2 EOF [23] FCS ok, [22] RA = slot 0, [21] ACK requested, [20] CCK header only (PSDU not decoded), [19] lost,
+  [18] truncated, [11:0] octets sent.
   kind 3 [23:20] type: 0 TX result [19:12] tag, [11:8] status (ST_*), [7:0] deferrals (saturating);
                        1 TSF at the frame's start [19:0]; 2 [11:0] TSF [31:20], [15:12] rate code
                        3 counter [19:16] index (COUNTERS), [15:0] value (16 bits, wrapping)
@@ -538,10 +539,11 @@ class ApMac(wiring.Component):
         with m.If(self.d_rx_start):
             m.d.sync += [p_start.eq(1), p_hdr.eq(1), w_start.eq(d_ev_now), in_fr.eq(1), acc.eq(0), k3.eq(0),
                          nsent.eq(0), trunc.eq(0),
-                         w_hdr.eq(Cat(pw, self.d_nbytes, self.d_cck, self.d_short, self.d_rate))]
-            with m.If(self.d_cck):
+                         w_hdr.eq(Cat(pw, self.d_nbytes, self.d_rate[1], self.d_short, self.d_rate))]
+            # the frame's own rate: d_cck is the receiver's end flag and still holds the previous frame's here
+            with m.If(self.d_rate[1]):
                 m.d.sync += bump("dsss_cck")
-        with m.If(self.d_byte_stb & in_fr & ~self.d_cck):
+        with m.If(self.d_byte_stb & in_fr):
             nacc = Signal(24)
             m.d.comb += nacc.eq(Mux(k3 == 0, Cat(self.d_byte, C(0, 16)),
                                 Mux(k3 == 1, Cat(acc[:8], self.d_byte, C(0, 8)), Cat(acc[:16], self.d_byte))))
@@ -839,7 +841,7 @@ class ApWords:
                 b += d.to_bytes(3, "little")
             fr["bytes"] = bytes(b[:n])
             fr.update(fcs_ok=bool(p >> 23 & 1), ra_match=bool(p >> 22 & 1), ack=bool(p >> 21 & 1), lost=bool(p >> 19 & 1),
-                      trunc=bool(p >> 18 & 1), n=n)
+                      trunc=bool(p >> 18 & 1), n=n, header_only=bool(p >> 20 & 1))
             fr.pop("words")
             self.frames.append(fr)
         elif kind == 3:
