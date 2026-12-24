@@ -15,7 +15,8 @@ import pytest
 from . import cryptol, sby
 from .proofs import (PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _premix, _nco, _blerx_budget,
                      _blerxbank_link, _blerxbank_sched,
-                     _blerx_link, BLE_LINK, FCS, HALFBAND, LOGENC, NCO, PREMIX)
+                     _blerx_link, BLE_LINK, FCS, HALFBAND, LOGENC, NCO, PREMIX,
+                     _zbank_frame, _zbank_eval, _zbank_count, _zbank_sched, _zrx_eval, _zrx_count, FRAME)
 
 pytestmark = pytest.mark.formal
 
@@ -356,3 +357,114 @@ def test_blerxbank_sched_needs_three_clocks(tmp_path):
     r = sby.run("sched_gap2", ils, "blerxbank_sched.sv", "blerxbank_sched", mode="bmc", engine="abc bmc3", depth=40,
                 defines=d, workdir=tmp_path / "s", timeout=600)
     assert r.status == "FAIL", r.status
+
+
+# ZigbeeRxBank and ZigbeeRx against Frame.md. Frame machine mutants, each caught at the claim it breaks in
+# zbank_frame.sv (the state written back for the bin, or the events at the bank's outputs). Depth: a hit, the window
+# of 4 samples and the decisions after it are visits of the bin, every 3 clocks at the fastest.
+BANK_FRAME_MUTANTS = {
+    "hit_threshold": (("hmax = nbits - 106", "hmax = nbits - 105"), "h_inwin == s_inwin", 10),
+    "sfd_nibble": (("sfd = 0xA7", "sfd = 0x97"), "h_state == s_state", 30),
+    "phr_length_bits": (("len = drop`{1} i.sym # s.nib", "len = drop`{1} s.nib # i.sym"), "h_length == s_length", 34),
+    "ack_request_bit": (("then b ! 5 else", "then b ! 4 else"), "h_ar == s_ar", 40),
+}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", BANK_FRAME_MUTANTS)
+def test_mutant_zbank_frame(name, tmp_path):
+    """Frame.md with one thing changed: ZigbeeRxBank's frame machine must no longer match it, at the expected claim."""
+    replace, claim, depth = BANK_FRAME_MUTANTS[name]
+    ils, d, v = _zbank_frame(replace=replace)
+    r = sby.run("zframe_" + name, ils, "zbank_frame.sv", "zbank_frame", mode="bmc", engine="smtbmc yices",
+                depth=depth, defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+    failed = _failed_claims(r, "zbank_frame.sv")
+    assert any(claim in f for f in failed), f"mutant {name} failed {failed}, expected the claim {claim!r}"
+
+
+# Evaluator and counter mutants: the evaluators against `evaluateCounted`, the counters against `masked`.
+TIE = ("s.k == 0 \\/ c < s.best then", "s.k == 0 \\/ c <= s.best then")
+WINDOW = ("else if o == 1 then drop`{2} h else", "else if o == 1 then drop`{2} (h >> 2) else")
+EVAL_MUTANTS = {
+    "zbank_tie_break": (_zbank_eval, "zbank_eval.sv", TIE, "h_bsym == s_sym", 24),
+    "zbank_hold_ignored": (_zbank_eval, "zbank_eval.sv", ("| i.hold then (zero, zero)", "| False then (zero, zero)"),
+                           "h_run == s_run", 12),
+    "zrx_tie_break": (_zrx_eval, "zrx_eval.sv", TIE, "bsym == s_sym", 12),
+    "zrx_last_step": (_zrx_eval, "zrx_eval.sv", ("final = s.k == 47", "final = s.k == 46"), "dec == o_dec", 60),
+    "zbank_count_window": (_zbank_count, "zbank_count.sv", WINDOW, "ex == xd", 4),
+    "zrx_count_window": (_zrx_count, "zrx_count.sv", WINDOW, "ex == xd", 4),
+}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", EVAL_MUTANTS)
+def test_mutant_zigbee_evaluator(name, tmp_path):
+    build, props, replace, claim, depth = EVAL_MUTANTS[name]
+    ils, d, v = build(replace=replace)
+    r = sby.run(name, ils, props, props[:-3], mode="bmc", engine="smtbmc yices", depth=depth, defines=d, verilog=v,
+                workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+    failed = _failed_claims(r, props)
+    assert any(claim in f for f in failed), f"mutant {name} failed {failed}, expected the claim {claim!r}"
+
+
+@needs_saw
+def test_zbank_needs_its_gaps(tmp_path):
+    """A bin that comes back sooner than the stage distances allow reads its state before the last write: the frame
+    machine 2 clocks after its last visit (3 needed), the evaluator 5 (6 needed), and the memories' schedule as a
+    whole 10 (11 needed; the 12-bin bank's period is 12)."""
+    ils, d, v = _zbank_frame()
+    r = sby.run("zframe_gap2", ils, "zbank_frame.sv", "zbank_frame", mode="bmc", engine="smtbmc z3", depth=20,
+                defines=dict(d, GAP2=1), verilog=v, workdir=tmp_path / "f", timeout=600)
+    assert r.status == "FAIL", r.status
+    ils, d, v = _zbank_eval()
+    r = sby.run("zeval_gap5", ils, "zbank_eval.sv", "zbank_eval", mode="bmc", engine="smtbmc yices", depth=16,
+                defines=dict(d, GAP5=1), verilog=v, workdir=tmp_path / "e", timeout=600)
+    assert r.status == "FAIL", r.status
+    assert any("h_run" in f or "h_k" in f for f in _failed_claims(r, "zbank_eval.sv"))
+    ils, d = _zbank_sched(gap=10)
+    r = sby.run("zsched_gap10", ils, "zbank_sched.sv", "zbank_sched", mode="bmc", engine="smtbmc yices", depth=20,
+                defines=d, workdir=tmp_path / "s", timeout=600)
+    assert r.status == "FAIL", r.status
+    assert any("!ht" in f for f in _failed_claims(r, "zbank_sched.sv")), "expected the stale read of the trigger state"
+
+
+@needs_saw
+def test_frame_spec_matches_the_python_model():
+    """Frame.md against amaranth_ieee802154.model (the receiver model the gateware was checked against): the 16
+    expanded patterns and the mask, every candidate count and the decision for histories near a symbol and random
+    ones; then its own properties (`decide` is the first smallest, the evaluator decides as `decide` does, the
+    grouped count is the count, a PPDU round-trips through `frame`)."""
+    import random
+    from amaranth_ieee802154 import model
+    L = model.SYM_LEN
+    got = cryptol.evaluate(FRAME, ["join [ pattern s | s <- [0 .. 15] ]", "counted"])
+    assert int(got[0], 16) == sum(p << (L * (15 - s)) for s, p in enumerate(model.EPAT))
+    assert int(got[1], 16) == model.EMASK
+    rng = random.Random(5)
+    hists = [rng.getrandbits(162) for _ in range(6)]
+    for s in (0, 7, 9, 15):                 # near a symbol, a few bits off, at each offset: ties and close calls
+        for sh in (0, 1, 2):
+            h = (model.EPAT[s] << sh) | rng.getrandbits(2)
+            for _ in range(rng.randrange(4, 40)):
+                h ^= 1 << rng.randrange(162)
+            hists.append(h)
+    shift = {0: 1, 1: 0, 2: 2}              # offset 0 on time (bits 160..1), 1 early (159..0), 2 late (161..2)
+
+    def counts(h):
+        return [bin(((h >> shift[k // 16]) ^ model.EPAT[k % 16]) & model.EMASK).count("1") for k in range(48)]
+    exprs = []
+    for h in hists:
+        exprs += [f"join [ candidate ({h} : History) k | k <- [0 .. 47] ]",
+                  f"(\\d -> (d.best, d.sym, d.off)) (decide ({h} : History))"]
+    got = cryptol.evaluate(FRAME, exprs)
+    for n, h in enumerate(hists):
+        c = counts(h)
+        assert int(got[2 * n], 16) == sum(v << (8 * (47 - k)) for k, v in enumerate(c)), hex(h)
+        k = c.index(min(c))
+        assert [int(x, 16) for x in got[2 * n + 1].strip("()").split(",")] == [min(c), k % 16, k // 16], hex(h)
+    out = cryptol.run(FRAME, [":check roundTrip", ":check groupedCountIsTheCount", ":set prover=z3",
+                              ":prove evaluateDecides", ":set prover=boolector", ":prove scanFindsTheFirstSmallest"])
+    assert sum("Passed 100 tests" in line for line in out) == 2, out
+    assert sum(line.strip() == "Q.E.D." for line in out) == 2, out

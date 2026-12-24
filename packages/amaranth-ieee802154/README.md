@@ -9,6 +9,7 @@ gateware.
 | Module | Block | What it does |
 |---|---|---|
 | [`spec/Fcs.md`](spec/Fcs.md) | | The frame check sequence as a specification to read and run (literate Cryptol); the gateware's CRC byte update is formally proved against it |
+| [`spec/Frame.md`](spec/Frame.md) | | The receiver after its front end as a specification to read and run (literate Cryptol): patterns, symbol decisions, the one-candidate-per-step evaluator, framing. `ZigbeeRxBank`'s frame machine and evaluator, and `ZigbeeRx`'s evaluator, are formally proved against it |
 | `amaranth_ieee802154.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
 | `amaranth_ieee802154.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
 | `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
@@ -101,6 +102,13 @@ sample indices; `tests/test_fold.py` compares it against N `ZigbeeRx` and agains
 
 Payload fields are valid with their strobe only (an integrator that needs `ZigbeeRx`'s held outputs keeps them per
 slot). `amaranth_dsp.fold.TagDecoder` turns the two lanes back into per-slot strobes.
+
+Formally proved (`formal/`, README there for engines and times), for every bin and any interleaving of bins that
+brings a bin back no sooner than 11 clocks later: the frame machine (search window, preamble, SFD, PHR, bytes, FCS
+verdict, ACK request and sequence number, aborts and resume, busy and carrier) follows `spec/Frame.md`'s `frame`
+on the bin's visits; the symbol evaluator follows `evaluate`, one candidate per visit, and so decides what `decide`
+decides; and on the netlist, every per-bin memory's read comes after the bin's previous write. The sync search
+(the first hit, the window's peak and the target it sets) is covered by the bench only.
 
 #### `ZigbeeTx()`
 

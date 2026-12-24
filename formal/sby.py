@@ -59,13 +59,14 @@ def amaranth_il(component, name):
     return rtlil.convert(component, name=name)
 
 
-def yosys_prep(il_text, top, script, workdir):
+def yosys_prep(il_text, top, script, workdir, proc="proc"):
     """Run a Yosys script on one RTLIL module (proc + flatten first) and return the result as RTLIL.
-    Used to cut or expose internal signals (`expose -cut w:x`, `expose w:y`) before a proof."""
+    Used to cut or expose internal signals (`expose -cut w:x`, `expose w:y`) before a proof. `proc="proc -norom"`
+    keeps constant case tables as logic: as a ROM they would be memories, whose contents k-induction leaves free."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     (workdir / "in.il").write_text(il_text)
-    ys = f"read_rtlil in.il\nhierarchy -top {top}\nproc\nflatten\n{script}\nopt_clean\nwrite_rtlil out.il\n"
+    ys = f"read_rtlil in.il\nhierarchy -top {top}\n{proc}\nflatten\n{script}\nopt_clean\nwrite_rtlil out.il\n"
     (workdir / "prep.ys").write_text(ys)
     subprocess.run(["yosys", "-q", "-s", "prep.ys"], cwd=workdir, env=tool_env(), check=True,
                    capture_output=True)

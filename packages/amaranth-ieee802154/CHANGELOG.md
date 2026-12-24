@@ -18,3 +18,7 @@ First release, split out of a private SDR project.
 - Constants checked against the IEEE 802.15.4 symbol-to-chip table and the standard's worked FCS example.
 - `spec/Fcs.md`: the frame check sequence as a literate Cryptol specification; `crc16_byte` is formally proved
   against it.
+- `spec/Frame.md`: the receiver after its front end as a literate Cryptol specification (frequency-sign patterns,
+  symbol decisions, an evaluator taking one candidate per step, framing), checked against the numpy model.
+  `ZigbeeRxBank` is formally proved to follow it for every bin (frame machine, evaluator and counter, and the per-bin
+  memory schedule on its netlist), and `ZigbeeRx`'s evaluator and counter too (`formal/`, `zbank_*`, `zrx_*`).

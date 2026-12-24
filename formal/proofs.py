@@ -132,10 +132,14 @@ def _comb_wire(il, base):
     return comb[0]
 
 
-def _cut_prep(il, top, cut, obs, workdir):
+def _cut_prep(il, top, cut, obs, workdir, live=None):
     """Cut wires (cut[name] = the input port's name, plus _i) and expose others (obs[name] = port name, plus _o), with
     checks that make a renamed signal fail here and not pass silently: every wire exists with the expected width,
-    and once the cut wires' original drivers are removed, no memory read port is left that feeds anything."""
+    and once the cut wires' original drivers are removed, no memory read port is left that feeds anything. With
+    `live` (wires and ports of the prepared module), the second check is narrower: no memory read port is left in
+    the logic those signals depend on (for a cut through the middle of a pipeline whose earlier stages keep their
+    own memories); constant case tables then stay logic (`proc -norom`), since k-induction would leave the
+    contents of a ROM free."""
     import re
     for name, (_, width) in {**cut, **obs}.items():
         m = re.search(rf"^\s*wire width (\d+) [^\n]*\\{re.escape(name)}$", il, re.M)
@@ -145,15 +149,18 @@ def _cut_prep(il, top, cut, obs, workdir):
     script = (f"expose -cut {' '.join('w:' + q(c) for c in cut)}\nexpose {' '.join('w:' + q(o) for o in obs)}\n"
               + f"cd {top}\n" + "".join(f"rename {c}.i {p}_i\n" for c, (p, _) in cut.items())
               + "".join(f"rename {o} {p}_o\n" for o, (p, _) in obs.items()) + "cd\n")
-    out = sby.yosys_prep(il, top, script, Path(workdir) / "prep")
+    out = sby.yosys_prep(il, top, script, Path(workdir) / "prep", proc="proc" if live is None else "proc -norom")
     # the cut is complete: without the cut wires' own drivers, the detector and its memories are dead
     chk = Path(workdir) / "check"
     chk.mkdir(parents=True, exist_ok=True)
     (chk / "in.il").write_text(out)
-    (chk / "check.ys").write_text(
-        f"read_rtlil in.il\nhierarchy -top {top}\n"
-        + "".join(f"delete -port {top}/{c}\n" for c in cut) + "opt_clean -purge\n"
-        + "select -assert-none t:$memrd* t:$memrd_v2\n")
+    if live is None:
+        check = ("".join(f"delete -port {top}/{c}\n" for c in cut) + "opt_clean -purge\n"
+                 + "select -assert-none t:$memrd* t:$memrd_v2\n")
+    else:
+        cone = " ".join(f"w:{q(w)}" + (" %u" if k else "") for k, w in enumerate(live))
+        check = f"cd {top}\nselect -assert-none {cone} %ci* t:$memrd* %i\ncd\n"
+    (chk / "check.ys").write_text(f"read_rtlil in.il\nhierarchy -top {top}\n" + check)
     import subprocess
     r = subprocess.run(["yosys", "-q", "-s", "check.ys"], cwd=chk, env=sby.tool_env(), capture_output=True, text=True)
     assert r.returncode == 0, f"{top}: the cut leaves a memory read in the netlist (a cut wire was renamed?)\n{r.stdout}{r.stderr}"
@@ -236,6 +243,179 @@ def _binstate_entry():
     il = rtlil.convert(st, name="st", ports=[st.rd_bin, st.rd.as_value(), st.wr_bin, st.wr.as_value(), st.wr_en])
     d = _link_layout_defines()
     return {"st": il}, dict(M=30, BW=5, LW=d["LW"], INIT=d["INIT"])
+
+
+FRAME = HERE.parent / "packages" / "amaranth-ieee802154" / "spec" / "Frame.md"
+
+
+def _layout_defines(layout, widths, init=None):
+    """Field offsets (O_<name>) of a BinState layout for a property file, checked against the widths the property
+    file assumes, and the layout's width (W) and an initial value (INIT)."""
+    from amaranth import Shape
+    d = {}
+    for name, f in layout:
+        assert Shape.cast(f.shape).width == widths[name], f"{name} changed width: update the property file"
+        d[f"O_{name}"] = f.offset
+    assert set(widths) == {k[2:] for k in d}, "the layout gained or lost a field: update the property file"
+    value = layout.const(init or {}).as_value().value
+    assert 0 <= value < 2**31
+    return dict(d, W=Shape.cast(layout).width, INIT=value)
+
+
+CTL_WIDTHS = {"state": 3, "armed": 1, "resume": 16, "inwin": 1, "best_h": 6, "bestn": 16, "wcnt": 2, "target": 16,
+              "zeros": 4, "nib": 4, "cnt": 7, "length": 7, "crc": 16, "ar": 1, "seq": 8, "cand": 8, "rssi_hold": 8}
+EVAL_WIDTHS = {"run": 1, "k": 6, "bh": 8, "bsym": 4, "bo": 2}
+
+
+def _zbank_entry(which, m=12):
+    """BinState as ZigbeeRxBank instantiates it for its frame state ("ctl": CTL layout, armed = 1 in every entry) or
+    its symbol evaluator ("eval": EVAL layout), for an m-bin bank: the RAMs zbank_frame and zbank_eval model."""
+    from amaranth import Shape
+    from amaranth.back import rtlil
+    from amaranth_dsp.fold import BinState
+    from amaranth_ieee802154.fold import CTL, EVAL
+    layout, widths, init = {"ctl": (CTL, CTL_WIDTHS, {"armed": 1}), "eval": (EVAL, EVAL_WIDTHS, None)}[which]
+    st = BinState(layout, m, init=init, name="st")
+    il = rtlil.convert(st, name="st", ports=[st.rd_bin, st.rd.as_value(), st.wr_bin, st.wr.as_value(), st.wr_en])
+    d = _layout_defines(layout, widths, init)
+    return {"st": il}, dict(M=m, BW=max(1, (m - 1).bit_length()), LW=d["W"], INIT=d["INIT"])
+
+
+def _zbank_frame(m=12, replace=None):
+    """ZigbeeRxBank cut at clock 13 (every input of its frame machine free, the frame-state RAM's read data from the
+    property's one-entry model), and the reference: `frame` of Frame.md as a circuit (or a mutant, with `replace`)."""
+    from . import cryptol
+    from amaranth_ieee802154.fold import ZigbeeRxBank, CTL
+    work = Path(_scratch("zbank-frame-"))
+    il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
+    bw = max(1, (m - 1).bit_length())
+    d = _layout_defines(CTL, CTL_WIDTHS, {"armed": 1})
+    cw = d.pop("W")
+    cut = {"v13": ("v13", 1), "b13": ("b13", bw), "h13": ("h13", 1), "cnt13": ("cnt13", 16), "dok13": ("dok13", 1),
+           "dec13": ("dec13", 1), "bh13": ("bh13", 8), "bsym13": ("bsym13", 4), "bo13": ("bo13", 2),
+           "le13": ("le13", 8), "sdr__data": ("sdel_rd", 6), "ctl_rd": ("ctl_rd", cw)}
+    obs = {"v14": ("v14", 1), "b14": ("b14", bw), "v15": ("v15", 1), "b15": ("b15", bw), "h15": ("h15", 1),
+           "dok15": ("dok15", 1), "cnt15": ("cnt15", 16), "le15": ("le15", 8), "dcnt15": ("dcnt15", 6),
+           "nd15": ("nd15", 16), "dec15": ("dec15", 1), "bsym15": ("bsym15", 4), "bh14": ("bh14", 8),
+           "bo14": ("bo14", 2), "cur": ("cur", cw), "ctl_rd_bin": ("ctl_rd_bin", bw), "ctl_wr": ("ctl_wr", cw),
+           "ctl_wr_bin": ("ctl_wr_bin", bw), "ctl_wr_en": ("ctl_wr_en", 1)}
+    live = ["tag", "sof", "stb", "length", "rssi", "data", "eof_tag", "eof", "crc_ok", "ack_req", "seq", "busy",
+            "carrier", "ctl_wr_o", "ctl_wr_bin_o", "ctl_wr_en_o", "ctl_rd_bin_o"]
+    prepped = _cut_prep(il, "bank", cut, obs, work, live=live)
+    ref = cryptol.step_circuit(FRAME, "frame", "frame_ref", work / "ref", invariant="valid", replace=replace)
+    return {"bank": prepped}, dict(d, M=m, BW=bw, CW=cw), (ref,)
+
+
+def _zbank_eval(m=12, replace=None):
+    """ZigbeeRxBank cut at clock 7 (visit bits, trigger and history free; the evaluator and snapshot RAMs' read data
+    from the property's one-entry models) and at its count (clock 12, free: zbank_count proves it), and the
+    reference: `evaluateCounted` of Frame.md (or a mutant, with `replace`)."""
+    from . import cryptol
+    from amaranth_ieee802154.fold import ZigbeeRxBank, EVAL
+    work = Path(_scratch("zbank-eval-"))
+    il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
+    bw = max(1, (m - 1).bit_length())
+    d = _layout_defines(EVAL, EVAL_WIDTHS)
+    ew = d.pop("W")
+    cut = {"v7": ("v7", 1), "b7": ("b7", bw), "h7": ("h7", 1), "trig8": ("trig8", 1), "hn8": ("hn8", 162),
+           "eval_rd": ("eval_rd", ew), "snr__data": ("snap_rd", 162), "eval_cnt": ("eval_cnt", 8)}
+    obs = {f"{x}{k}": (f"{x}{k}", 1 if x == "v" else bw) for k in range(8, 14) for x in "vb"}
+    obs.update({"h12": ("h12", 1), "trig12": ("trig12", 1), "dec13": ("dec13", 1), "bh13": ("bh13", 8),
+                "bsym13": ("bsym13", 4), "bo13": ("bo13", 2), "eval_rd_bin": ("eval_rd_bin", bw),
+                "eval_wr": ("eval_wr", ew), "eval_wr_bin": ("eval_wr_bin", bw), "eval_wr_en": ("eval_wr_en", 1),
+                "snr__addr": ("snap_rd_addr", bw), "snw__addr": ("snap_wr_addr", bw), "snw__en": ("snap_wr_en", 1),
+                "snw__data": ("snap_wr_data", 162), "E9": ("E9", ew), "E12": ("E12", ew)})
+    live = ["eval_wr_o", "eval_wr_bin_o", "eval_wr_en_o", "eval_rd_bin_o", "dec13_o", "bh13_o", "bsym13_o", "bo13_o",
+            "snap_rd_addr_o", "snap_wr_addr_o", "snap_wr_en_o", "snap_wr_data_o"]
+    prepped = _cut_prep(il, "bank", cut, obs, work, live=live)
+    ref = cryptol.step_circuit(FRAME, "evaluateCounted", "eval_ref", work / "ref", replace=replace)
+    return {"bank": prepped}, dict(d, M=m, BW=bw, EW=ew), (ref,)
+
+
+def _count_refs(workdir, replace=None):
+    """Frame.md's `candidate` in its two parts, as combinational circuits: masked_ref(a0 = history, a1 = step k, out =
+    the 160 bits that disagree, among those that count) and count_ref(a0 = those bits, out = how many). count_ref is
+    written in the shape of the gateware's popcount (sums of 8 bits, of 4 of those, of the 5) and proved equal to
+    `count` by function_circuit (boolector, ~20 s), so the shape is free to choose: SAW's own export flattens the
+    sums, and a solver then needs far longer to see two popcounts agree."""
+    from . import cryptol
+    work = Path(workdir)
+    masked = cryptol.function_circuit(FRAME, "\\(h : [162]) (k : [6]) -> masked h (drop`{4} (k >> 4)) (drop`{2} k)",
+                                      "masked_ref", work / "masked", replace=replace)
+    body = [f"  wire [3:0] g{g} = " + " + ".join(f"a0[{8 * g + j}]" for j in range(8)) + ";" for g in range(20)]
+    body += [f"  wire [5:0] q{q} = " + " + ".join(f"g{4 * q + j}" for j in range(4)) + ";" for q in range(5)]
+    body += ["  assign out = " + " + ".join(f"q{q}" for q in range(5)) + ";"]
+    count = cryptol.function_circuit(FRAME, "count", "count_ref", work / "count", body="\n".join(body),
+                                     prover="boolector")
+    return masked, count
+
+
+def _zbank_count(m=12, replace=None):
+    """ZigbeeRxBank with the evaluator and snapshot RAMs' read data cut, and its evaluator's XOR stage and count
+    brought out; the references from Frame.md (`masked` from a mutant, with `replace`)."""
+    from amaranth_ieee802154.fold import ZigbeeRxBank, EVAL
+    work = Path(_scratch("zbank-count-"))
+    il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
+    d = _layout_defines(EVAL, EVAL_WIDTHS)
+    ew = d.pop("W")
+    cut = {"eval_rd": ("eval_rd", ew), "snr__data": ("snap_rd", 162)}
+    obs = {"ex9": ("ex", 160), "eval_cnt": ("eval_cnt", 8)}
+    prepped = _cut_prep(il, "bank", cut, obs, work, live=["ex_o", "eval_cnt_o"])
+    return {"bank": prepped}, dict(d, M=m, BW=max(1, (m - 1).bit_length()), EW=ew), _count_refs(work, replace)
+
+
+def _zrx_count(replace=None):
+    """ZigbeeRx with its evaluator's snapshot and step registers cut, and its XOR stage and count brought out; the
+    references from Frame.md (`masked` from a mutant, with `replace`)."""
+    from amaranth_ieee802154.rx import ZigbeeRx
+    work = Path(_scratch("zrx-count-"))
+    il = sby.amaranth_il(ZigbeeRx(), "zrx")
+    cut = {"snap": ("snap", 162), "eo": ("eo", 2), "es": ("es", 4)}
+    obs = {"ex": ("ex", 160), "eval_cnt": ("eval_cnt", 8)}
+    prepped = _cut_prep(il, "zrx", cut, obs, work, live=["ex_o", "eval_cnt_o"])
+    return {"zrx": prepped}, {}, _count_refs(work, replace)
+
+
+def _zrx_eval(replace=None):
+    """ZigbeeRx cut where its evaluator begins (history and the trigger's ingredients free) and at its count (free:
+    zrx_count proves it), and the reference: `evaluateCounted` of Frame.md (or a mutant, with `replace`)."""
+    from . import cryptol
+    from amaranth_ieee802154.rx import ZigbeeRx
+    work = Path(_scratch("zrx-eval-"))
+    il = sby.amaranth_il(ZigbeeRx(), "zrx")
+    cut = {"vs": ("vs", 13), "state": ("state", 3), "tgt_ok": ("tgt_ok", 1), "tag": ("tag", 16),
+           "tgt1": ("tgt1", 16), "hist": ("hist", 162), "eval_cnt": ("eval_cnt", 8)}
+    obs = {"eval_run": ("eval_run", 1), "es": ("es", 4), "eo": ("eo", 2), "snap": ("snap", 162), "bh": ("bh", 8),
+           "bsym": ("bsym", 4), "bo": ("bo", 2), "dec": ("dec", 1)}
+    prepped = _cut_prep(il, "zrx", cut, obs, work, live=[f"{o}_o" for o in obs])
+    ref = cryptol.step_circuit(FRAME, "evaluateCounted", "eval_ref", work / "ref", replace=replace)
+    return {"zrx": prepped}, {}, (ref,)
+
+
+def _zbank_sched(m=12, gap=11):
+    """ZigbeeRxBank with the read data of its per-bin memories cut (so every address the datapath could form is
+    possible), and their ports and the pipeline's valid and bin bits brought out (`gap=10`: the failing variant)."""
+    from amaranth import Shape
+    from amaranth_ieee802154.fold import ZigbeeRxBank, FRONT, EVAL, CTL
+    work = Path(_scratch("zbank-sched-"))
+    il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
+    bw = max(1, (m - 1).bit_length())
+    fw, ew, cw = (Shape.cast(x).width for x in (FRONT, EVAL, CTL))
+    cut = {"front_rd": ("front_rd", fw), "dlr__data": ("dl_rd", 32), "hist_rd": ("hist_rd", 162),
+           "acc_rd": ("acc_rd", 30), "sdr__data": ("sdel_rd", 6), "trig_rd": ("trig_rd", 1),
+           "snr__data": ("snap_rd", 162), "eval_rd": ("eval_rd", ew), "ctl_rd": ("ctl_rd", cw)}
+    obs = {f"v{k}": (f"v{k}", 1) for k in range(17)}
+    obs.update({f"b{k}": (f"b{k}", bw) for k in range(17)})
+    for st in ("front", "hist", "acc", "trig", "eval", "ctl"):
+        obs.update({f"{st}_rd_bin": (f"{st}_rd_bin", bw), f"{st}_wr_bin": (f"{st}_wr_bin", bw),
+                    f"{st}_wr_en": (f"{st}_wr_en", 1)})
+    obs.update({"dlr__addr": ("dl_rd_addr", bw + 3), "dlw__addr": ("dl_wr_addr", bw + 3), "dlw__en": ("dl_wr_en", 1),
+                "snr__addr": ("snap_rd_addr", bw), "snw__addr": ("snap_wr_addr", bw), "snw__en": ("snap_wr_en", 1)})
+    prepped = _cut_prep(il, "bank", cut, obs, work, live=[f"{p}_o" for p, _ in obs.values()])
+    d = dict(M=m, BW=bw, FW=fw, EW=ew, CW=cw)
+    if gap == 10:
+        d["GAP10"] = 1
+    return {"bank": prepped}, d
 
 
 HALFBAND = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "Halfband.md"
@@ -375,6 +555,40 @@ PROOFS.append(Proof("binstate_entry", _binstate_entry, "binstate_entry.sv", "bin
                     engine="abc pdr", cheap=True,
                     note="BinState (LINK layout, 30 entries): every entry is a register with BinState's port timing "
                          "(the RAM model of blerxbank_link)"))
+PROOFS.append(Proof("zbank_ctl_entry", lambda: _zbank_entry("ctl"), "binstate_entry.sv", "binstate_entry",
+                    mode="prove", engine="abc pdr", cheap=True,
+                    note="BinState (CTL layout, 12 entries, armed = 1): every entry is a register with BinState's "
+                         "port timing (the RAM model of zbank_frame)"))
+PROOFS.append(Proof("zbank_eval_entry", lambda: _zbank_entry("eval"), "binstate_entry.sv", "binstate_entry",
+                    mode="prove", engine="abc pdr", cheap=True,
+                    note="BinState (EVAL layout, 12 entries): every entry is a register with BinState's port timing "
+                         "(the RAM model of zbank_eval)"))
+PROOFS.append(Proof("zbank_frame", _zbank_frame, "zbank_frame.sv", "zbank_frame", mode="prove",
+                    engine="smtbmc z3", depth=8, cheap=True, needs=("saw",),
+                    note="ZigbeeRxBank's frame machine, any bin, any traffic (cut at clock 13, per-bin state from the "
+                         "RAM model): state, events, busy and carrier == the Cryptol specification Frame.md (`frame`)"))
+PROOFS.append(Proof("zbank_eval", _zbank_eval, "zbank_eval.sv", "zbank_eval", mode="prove",
+                    engine="smtbmc yices", depth=8, cheap=True, needs=("saw",),
+                    note="ZigbeeRxBank's symbol evaluator (one candidate per visit), any bin, any traffic (cut at "
+                         "clock 7, evaluator and snapshot RAMs from models, count free): steps and decisions == "
+                         "Frame.md (`evaluateCounted`), each count's snapshot and step the specification's"))
+PROOFS.append(Proof("zbank_count", _zbank_count, "zbank_count.sv", "zbank_count", mode="prove",
+                    engine="smtbmc yices", depth=6, cheap=True, needs=("saw",),
+                    note="ZigbeeRxBank's evaluator counter (clocks 8-12): its XOR stage == Frame.md's `masked`, its "
+                         "popcount == `count`, so its count == `candidate`, 4 clocks later"))
+PROOFS.append(Proof("zrx_count", _zrx_count, "zrx_count.sv", "zrx_count", mode="prove",
+                    engine="smtbmc yices", depth=6, cheap=True, needs=("saw",),
+                    note="ZigbeeRx's evaluator counter: its XOR stage == Frame.md's `masked`, its popcount == "
+                         "`count`, so its count == `candidate`, 4 clocks later"))
+PROOFS.append(Proof("zrx_eval", _zrx_eval, "zrx_eval.sv", "zrx_eval", mode="prove", engine="smtbmc yices",
+                    depth=8, cheap=True, needs=("saw",),
+                    note="ZigbeeRx's symbol evaluator (48 candidates, one per clock, count free): run, step, "
+                         "snapshot, best so far and decisions == Frame.md (`evaluateCounted`) 4 clocks behind, each "
+                         "count's snapshot and step the specification's"))
+PROOFS.append(Proof("zbank_sched", _zbank_sched, "zbank_sched.sv", "zbank_sched", mode="prove",
+                    engine="smtbmc yices", depth=16, cheap=True,
+                    note="ZigbeeRxBank's per-bin memories: every write lands its stage distance after a read of the "
+                         "entry, no read within it, when a bin comes back >= 11 clocks later (10: FAIL)"))
 PROOFS.append(Proof("nco_table", _nco, "nco.sv", "nco_chk", mode="prove", engine="smtbmc yices", depth=4, cheap=True,
                     pre="proc -norom", needs=("saw",),
                     note="TunableDdc's oscillator == oscillator of spec/Nco.md for every sample, any stb and increment"))

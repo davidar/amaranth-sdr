@@ -214,7 +214,7 @@ def _stage(spec, workdir, replace):
     return f'enable_experimental;\nimport "{spec.name}";\n'
 
 
-def function_circuit(spec, expr, name, workdir, replace=None, body=None):
+def function_circuit(spec, expr, name, workdir, replace=None, body=None, prover="z3"):
     """A Cryptol function of words, `expr : [a] -> [b] -> ... -> [n]`, as a combinational Verilog module `name`
     with inputs a0, a1, ... and output `out`. `expr` is any Cryptol expression of such a type in the scope of the
     specification, e.g. "crcByte" or "\\(v : [21]) -> logEncode (zext v)". Returns the path of the Verilog file.
@@ -225,7 +225,8 @@ def function_circuit(spec, expr, name, workdir, replace=None, body=None):
     With `body` (Verilog statements over a0, a1, ... that assign `out`) the module is that text and not SAW's
     export; it is proved equal to the expression in the same way. This is for a circuit a solver must match
     against gateware of a particular shape: SAW normalises arithmetic as it exports (w * (a + b) becomes
-    w * a + w * b), and the proof of equality is what makes the shape free to choose."""
+    w * a + w * b), and the proof of equality is what makes the shape free to choose. `prover` is the SAW prover
+    for that proof (z3, or boolector where a sum of many bits makes z3 slow)."""
     workdir = Path(workdir)
     head = _stage(spec, workdir, replace)
     shape = re.sub(r"\s+", "", _saw(head + f"print (type {{{{ {expr} }}}});\n", workdir).split("\n", 1)[1])
@@ -256,7 +257,7 @@ def function_circuit(spec, expr, name, workdir, replace=None, body=None):
     (workdir / "back.ys").write_text(ys)
     subprocess.run(["yosys", "-q", "-s", "back.ys"], cwd=workdir, env=sby.tool_env(), check=True, capture_output=True)
     script = head + f"""m <- yosys_import "{name}.json";
-prove_print z3 {{{{ \\x -> (m.{name} x).out == ({expr}) {' '.join('x.' + a for a in args)} }}}};
+prove_print {prover} {{{{ \\x -> (m.{name} x).out == ({expr}) {' '.join('x.' + a for a in args)} }}}};
 print "circuit is the specification";
 """
     try:

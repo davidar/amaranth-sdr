@@ -91,6 +91,10 @@ Ec/N0 = chip energy over complex noise PSD, noise white at 10 MS/s before the ch
   (crc_ok, AR, seq).
 - Model only (fast): all lengths 5–127, back-to-back frames, bad CRC flagged, RSSI ordering, the
   sensitivity bounds above, 127-byte drift, 0.5 s of noise.
+- Formal (`formal/` at the repository root): `crc16_byte` against `spec/Fcs.md`; `ZigbeeRx`'s symbol
+  evaluator and `ZigbeeRxBank`'s frame machine, evaluator and memory schedule against `spec/Frame.md`.
+  `ZigbeeRx`'s own frame machine is not proved (its steps spread over several clocks); the bench ties it to
+  the bank's, which is.
 
 ## Limitations and open questions
 - No CFO estimation/correction: 200 kHz costs ~1 dB. A preamble-based slicing-axis rotation would win

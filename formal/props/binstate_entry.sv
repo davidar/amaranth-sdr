@@ -1,6 +1,7 @@
 // amaranth_dsp.fold.BinState, as BleRxBank uses it for its link state (30 entries, the LINK layout, every entry
-// starting with searching = 1): every entry behaves as a register of its own, with BinState's port timing. This is
-// the model blerxbank_link.sv puts in place of the RAM.
+// starting with searching = 1) and ZigbeeRxBank for its frame state and its symbol evaluator (12 entries, the CTL
+// and EVAL layouts): every entry behaves as a register of its own, with BinState's port timing. This is the model
+// blerxbank_link.sv, zbank_frame.sv and zbank_eval.sv put in place of the RAM.
 // For any entry B (anyconst) and any use of the ports (read and write addresses, data and enable free, every
 // clock): the data read in the clock after the read address was B is what the last write to B before that address
 // clock stored, or the initial value (a write in the read's own clock is not seen).
