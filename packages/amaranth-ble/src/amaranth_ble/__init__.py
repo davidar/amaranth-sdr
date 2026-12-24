@@ -3,6 +3,8 @@
 Modules (import them directly):
 
     rx           BleRx: GFSK receiver, 4 MS/s complex in, dewhitened PDU bytes + CRC check + RSSI out
+    guard        GuardedBleRx: BleRx behind header sanity rules (length per PDU type, AUX-only types on a data
+                 channel on the advertising access address): impossible frames are cut after 8 or 16 us
     tx           BleTx: GFSK modulator, PDU bytes in, 60 MS/s complex out (CRC and whitening added) = BleFramer (the
                  framing, as a symbol stream) + amaranth_dsp.gfsk.GfskMod
     csa          Csa2: channel selection algorithm #2 as a small FSM; Python references csa1, csa2

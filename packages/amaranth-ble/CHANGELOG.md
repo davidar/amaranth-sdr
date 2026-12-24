@@ -9,6 +9,11 @@ First release, split out of a private SDR project.
   An `abort` input gives up on the frame being received (no eof after that clock) and returns to sync search without disturbing the
   sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte. It is ignored while
   searching, including in the clock that commits a sync (where it used to leave a sof with no frame behind).
+- `GuardedBleRx` (`guard.py`): `BleRx` behind header sanity rules after Core Specification Vol 6 Part B 2.3: on an
+  advertising channel the length must fit the PDU type (unknown types abort), on a data channel it must not exceed
+  `max_len`, and on a data channel on the advertising access address only AUX PDU types (3, 5, 7, 8) are accepted
+  (`aux_only`). A broken rule ends the frame at that byte with `aborted` (and `aborted_type`) and `crc_ok` 0, and
+  the receiver returns to sync search, so a false sync in noise costs 8-16 µs instead of up to 2 ms of blind time.
 - `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening: a `BleFramer` in
   front of `amaranth_dsp.gfsk.GfskMod` (the symbol engine moved there and was made generic; output unchanged clock
   for clock, held by golden traces of the earlier code).

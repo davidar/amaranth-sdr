@@ -9,6 +9,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 |---|---|---|
 | [`spec/Link.md`](spec/Link.md) | | The link layer as a specification to read and run (literate Cryptol): whitening, CRC-24, packet layout, the receiver after sync. `BleRx` is formally proved against it (`formal/`, `blerx_link`) |
 | `amaranth_ble.rx` | `BleRx` | GFSK receiver: 4 MS/s complex in, dewhitened PDU bytes, CRC check, RSSI out |
+| `amaranth_ble.guard` | `GuardedBleRx` | `BleRx` behind header sanity rules: a frame whose PDU type or length is impossible on its channel ends at that byte (with `aborted`), so false syncs in noise cost 8-16 µs instead of up to 2 ms |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
@@ -27,7 +28,7 @@ been measured against reference test equipment. Version 0.1.0, not on PyPI. Depe
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-ble[test]"
-cd amaranth-ble && python -m pytest -q -m "not slow"     # 78 tests, about 1 minute
+cd amaranth-ble && python -m pytest -q -m "not slow"     # 85 tests, about 2 minutes
 ```
 
 ```python
@@ -84,6 +85,22 @@ Requires Python 3.11 or newer, Amaranth 0.5, numpy and scipy. Tested locally wit
 The configuration inputs are registered inside (one clock of delay) and meant to be changed between packets, for
 example to follow a connection: program its access address, CRCInit and channel index, and the next packet on that
 channel is decoded with them. The thresholds trade sensitivity for noise triggers (see the limitations).
+
+### `GuardedBleRx(aux_only=True)`
+
+`BleRx`'s ports plus:
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `adv` | in | 1 | reset 1: an advertising channel (37-39): length checked against the PDU type's legal range |
+| `max_len` | in | 8 | reset 251: data channels: longest legal PDU payload (255 = no check) |
+| `aborted` | out | 1 | with `eof`: the frame was cut by a rule (`crc_ok` is 0) |
+| `aborted_type` | out | 1 | with `eof`: cut by the type rule |
+
+With `aux_only`, a data channel (`adv` low) whose access address was the advertising one at sync accepts only
+the secondary advertising channel's PDU types (3, 5, 7, 8) and cuts anything else at the first header byte. The
+rules and their sources (Core Specification Vol 6 Part B 2.3) are in `guard.py`'s docstring. An abort is an
+ordinary end of frame with a bad CRC, so a consumer that ignores `aborted` still sees every frame end.
 
 ### `BleTx()`
 
@@ -155,8 +172,8 @@ inside a complete design.
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 80 tests, about 2 minutes
-python -m pytest -q -m "not slow"   # 78 tests, about 1 minute
+python -m pytest -q                 # from this directory: 87 tests, about 3 minutes
+python -m pytest -q -m "not slow"   # 85 tests, about 2 minutes
 ```
 
 The two `slow` tests run the receiver gateware on a 255-byte PDU and on noise. Every receiver test checks the
