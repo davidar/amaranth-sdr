@@ -134,6 +134,43 @@ Frames that fail before L-SIG produce no words. They are counted as weak or as L
   - It falls 349 to 353 clocks (2.9 µs) after the last sample. That is the 48-sample energy window plus the
     decimator.
 
+## Second receiver context (design; DSSS built, OFDM not)
+
+The question: the access point has to ACK a client frame one SIFS after it ends, and has to see the ACK to its own
+frame, even when the frame starts while a receiver is inside another frame. How ApMac uses the receivers decides
+what a second context must deliver:
+
+- An ACK is scheduled from a receiver's end event: `rx_end` with `rx_ack_req` (FCS good, address 1 ours, a type
+  that wants an ACK) and the end timestamp, `d_ofdm` / `d_dsss` later on the sample clock. ACKWAIT ends on an OFDM
+  frame with FC 0xD4, to us, FCS good, or a 14-octet DSSS frame to us with a good FCS.
+- So both uses need the whole PSDU: address 1 and the FCS are in it. A header-only detector (SIGNAL / PLCP header
+  and length) can tell that a frame started and when it will end, but cannot trigger an ACK, and cannot tell our ACK
+  from any other short frame. It can only feed the "a frame started in the window" class of a wait outcome, which the
+  OFDM receiver's `cca & ~cca_ed` and the DSSS `rx_start` already provide.
+
+What the receivers do today: the OFDM receiver is committed from an accepted candidate to the end sample from
+LENGTH; a candidate whose start lies before that is dropped (`cand_drops`). The DSSS receiver is committed from
+acquisition to RXEND or loss. Both detectors keep running on every sample.
+
+Options, cheapest first (costs are estimates from the block sizes above, not synthesis, except where stated):
+
+| design | what it catches | cost |
+|---|---|---|
+| capture: abandon the current frame for a clearly stronger new preamble, decode the new one with the same datapath | a stronger ACK / client frame inside a weaker frame's tail, the common case near the AP | DSSS: built, `DsssRx(capture=True)` (DSSS_NOTES "Capture"; Yosys cost there). OFDM: ~0.3-0.6k LUT (estimate) |
+| header-only second context | start + length of a frame inside another; no RA, no FCS | DSSS ~0.5k LUT (descrambler, SFD and header CRC on the shared correlator); OFDM ~4-6k (a second LTF estimate and L-SIG equaliser, a 64-point FFT pass per symbol on the shared FFT) |
+| full second context | any decodable frame inside another, both decoded | DSSS ~+2k LUT (a second symbol processor and PSDU path); OFDM a second WifiApRx without the front end, ~20k LUT |
+
+Only capture gives ACKs for little logic, so that is the one built (for DSSS, where the access point first needs
+it: management frames before association, and 1 Mbit/s ACKs).
+
+OFDM capture, as it would be built: the detector's candidates already carry the 64-sample L-STF correlation c64.
+Latch |c64| of the accepted candidate; while the frame is in progress, take a new candidate (instead of dropping it)
+when |c64_new| >= |c64_frame| << K (K = 1, ~6 dB, as in DSSS), end the frame with EOF bit 19 (truncated: the host
+already treats such frames as incomplete; the bytes so far have gone) and start the acquisition gate on the new
+candidate. The FFT and the Viterbi need no change (they restart per frame); the cost is the strength compare, the
+latched |c64| and the abort path through the output FIFO. Not built: the AP receiver's frame FSM is the part with
+the least slack for a mid-frame abort, and it needs a bench with overlapping OFDM frames first.
+
 ## Latency: last OFDM sample → rx_end
 
 Measured on the Verilated RTL with `aprxlat.py`, 30 dB, CFO 0. The driver feeds sample k at clock 5 + 2k. "Last
@@ -575,7 +612,7 @@ receiver and the DSSS receiver.
 - The output FIFO holds 512 words, about a 1500-byte frame. A caller that stalls longer than that truncates frames
   (EOF bit 19). The design's word output must drain these words promptly.
 - One frame at a time. A candidate inside a frame being decoded is skipped (the model does the same, so the counts
-  agree). A frame that starts during the 400-sample hold after a weak candidate is lost. On the channel-1 recording 93 %
+  agree). A capture rule like the DSSS receiver's is designed, not built ("Second receiver context"). A frame that starts during the 400-sample hold after a weak candidate is lost. On the channel-1 recording 93 %
   of candidates were weak, mostly narrowband BLE and Thread bursts and noise. Check this on hardware before tuning
   K or acq_min.
 - Weak-signal behaviour on air with strong interferers: clipping is flagged (EOF bit 17, header bit 5) but not acted

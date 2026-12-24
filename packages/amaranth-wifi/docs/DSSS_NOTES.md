@@ -240,6 +240,50 @@ PSDU from real hardware has been checked yet.
   points measured on air ACK DSSS frames at 1 Mbit/s, but this is not checked against a CCK-only client.
 - One frame at a time, as for the Barker rates.
 
+## Capture (`DsssRx(capture=True)`)
+
+The receiver handles one frame at a time. A frame that starts while it is inside another is lost, and an access point
+cannot afford that for two kinds of frame: the ACK it is waiting for, and a client frame that it must ACK one SIFS
+after its end. Both often start inside the tail of something else (a weak frame from another BSS, a frame the
+receiver mistook for longer than it was, the "lost 25 octets early" phone frames under open issues).
+
+A second complete receiver would double DsssRx. Instead the option reuses the correlator and boxcar, which run on
+every sample anyway, and moves the one receiver to the newer frame when that frame is clearly stronger (the
+"message in message" capture of commercial chipsets):
+
+- After the SFD the window peak of the per-phase boxcar E stays within a sample of the tracked timing. A peak
+  CAP_D = 5 or more samples off it is another transmitter: the timing holds there (instead of creeping towards it at
+  1 sample per symbol).
+- A window maximum of E at least twice (CAP_JUMP = 1) the one at the SFD is a stronger frame at the same timing.
+- CAP_N = 8 symbols in a row with either rule end the frame (in the PSDU: `rx_end` with lost = 1, counted as lost)
+  and acquire the new peak at once, as an acquisition from idle would (counted as acq). The new frame is then
+  8-24 us into its preamble; both preambles leave enough SYNC for the SFD search (long 128 us, short 56 us).
+
+The rules act only on frames whose SFD was found (locked); before that the acquisition window already follows the
+strongest peak. Without the option the netlist is unchanged (`test_cck_off_netlist_unchanged`).
+
+What it does not do: a new frame weaker than the current one, or one at the same timing less than ~6 dB above it,
+is still lost; an OFDM frame inside a DSSS frame is a matter for the OFDM receiver, which runs in parallel (APRX_NOTES
+"Second receiver context").
+
+### Numbers
+
+`python -m amaranth_wifi.dsss_eval capture 40` (an ACK starting inside a weak frame's PSDU at a random timing, ACKs
+received of 40, without / with the option):
+
+| ACK over the frame | 0 dB | +3 dB | +6 dB | +10 dB | +20 dB |
+|---|---|---|---|---|---|
+| without | 0 | 0 | 0 | 0 | 0 |
+| `capture=True` | 0 | 21 | 39 | 40 | 40 |
+
+Lone frames decode identically with and without the option at every SNR in the study. CAP_D was 4 at first; on
+recorded air that cost 36 of 124 FCS-good frames (their window peak wanders 4 samples on a real channel), at 5 none
+(124 of 124, 0 lost) for 26 -> 21 of 40 ACKs at +3 dB. On the weaker recordings capture ends more frames that would
+fail their FCS anyway (lost 40 -> 67 on the worst file) and no FCS-good frame on any file.
+
+Cost (Yosys `synth_xilinx`): `capture=True` 3536 LUT / 2569 FF (+188 LUT, +26 FF on the default); with `cck=True`
+7009 LUT / 4349 FF (+256 LUT, +27 FF); no DSP or memory.
+
 ## Transmitter
 
 `DsssTx` takes `arm` with (rate, short, length, add_fcs) and a byte stream, or `ack` with (ack_ra, ack_dur), which
@@ -309,7 +353,8 @@ TX symbol ROM sits in LUTs (3 × 60 × 16 bits); a RAMB18 would save ~300 LUT if
   in their header says they end, and the test AP's ACK starts before that declared end. Two of its ACKs are missed
   because the receiver is still in such a frame. The reference does not list these phone frames either. Not
   understood: it might be overlap with OFDM traffic in the same window, or something about the phone's transmitter.
-  A second receiver context (re-acquire on a stronger preamble during PSDU) would catch the ACKs; it was not built.
+  `DsssRx(capture=True)` re-acquires on a stronger preamble during the PSDU (section "Capture"); not yet run on
+  these recordings.
 - Sensitivity is about 2.5 dB worse than the near-ideal float reference at the very bottom (−3 dB SNR frames are
   missed). Candidates: a longer boxcar for detection (16 -> 32 symbols) or a lower DET_R with the no_sync guard
   catching the extra false acquisitions.

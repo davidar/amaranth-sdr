@@ -13,8 +13,8 @@ from amaranth_wifi.dsssrx import DsssRx
 MAC = E.MAC
 
 
-def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1, cck=False):
-    dut = DsssRx(cck=cck)
+def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1, cck=False, capture=False):
+    dut = DsssRx(cck=cck, capture=capture)
     sim = Simulator(dut)
     sim.add_clock(1 / 120e6)
     ev = []
@@ -50,8 +50,8 @@ def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1, cck=False):
     return ev
 
 
-def model_events(yr, yi, mac=MAC, blank_until=-1, cck=False):  # noqa: D103
-    rx = D.DsssRxModel(mac=mac, cck=cck)
+def model_events(yr, yi, mac=MAC, blank_until=-1, cck=False, capture=False):  # noqa: D103
+    rx = D.DsssRxModel(mac=mac, cck=cck, capture=capture)
     if blank_until >= 0:
         rx.blank(blank_until)
     rx.feed(yr, yi)
@@ -150,6 +150,41 @@ def test_cck_off_netlist_unchanged():
     b = rtlil.convert(DsssRx(cck=False), name="dsssrx")
     assert a == b
     assert "ccorr0" not in a and "ccorr0" in rtlil.convert(DsssRx(cck=True), name="dsssrx")
+    assert rtlil.convert(DsssRx(capture=False), name="dsssrx") == a
+    assert "capn" not in a and "capn" in rtlil.convert(DsssRx(capture=True), name="dsssrx")
+
+
+def _overlap(weak, strong, at60, strong_db=10, snr=12, seed=21):
+    """A weak PPDU with a stronger one starting at+60 MS/s sample `at60` inside it (both 60 MS/s complex), noise
+    relative to the weak one -> y at 20 MS/s."""
+    rng = np.random.default_rng(seed)
+    x = np.zeros(max(len(weak), at60 + len(strong)) + 1500, complex)
+    x[:len(weak)] += weak
+    x[at60:at60 + len(strong)] += strong * 10 ** (strong_db / 20)
+    p = np.mean(np.abs(weak) ** 2)
+    x = np.concatenate([np.zeros(1200, complex), x]) * np.exp(1j * rng.uniform(0, 2 * np.pi))
+    sig2 = p / 10 ** (snr / 10) * 60 / 11
+    x = x + np.sqrt(sig2 / 2) * (rng.standard_normal(len(x)) + 1j * rng.standard_normal(len(x)))
+    i = np.clip(np.round(x.real), -2048, 2047).astype(np.int64)
+    q = np.clip(np.round(x.imag), -2048, 2047).astype(np.int64)
+    return D.front60(i, q, 0)
+
+
+@pytest.mark.parametrize("off", (33, 0))
+def test_rx_bit_exact_capture(off):
+    """capture=True: an ACK that starts 10 dB stronger inside a frame's PSDU, at another timing (off 33 = 11
+    samples: the peak rule) or the same one (off 0: the energy rule), ends that frame (lost) and is received (FCS
+    good) by the RTL exactly as by the model; without the option it is not."""
+    rng = np.random.default_rng(31)
+    weak = D.tx_frame_any(E.data_frame(40, rng), 0, scale=120.0)
+    ack = D.tx_frame_any(D.ack_psdu(E.MAC, 0), 0, scale=120.0)
+    yr, yi = _overlap(weak, ack, 400 * 60 + off)
+    ref, rx = _cmp(yr, yi, capture=True)
+    ends = [e for e in ref if e[0] == "end"]
+    assert [e[2:7] for e in ends] == [(0, 1, 0, 0, 1), (1, 1, 0, 0, 0)]
+    assert [f.end_reason for f in rx.frames][:2] == ["capture", "ok"]
+    ref0, _ = model_events(yr, yi)
+    assert not [e for e in ref0 if e[0] == "end" and e[2]]
 
 
 @pytest.mark.parametrize("rate,short", ((3, False), (2, True)))

@@ -4,6 +4,7 @@
     python -m amaranth_wifi.dsss_eval sweep [N]      # fixed model: FCS-ok fraction vs SNR, 1 and 2 Mbit/s
     python -m amaranth_wifi.dsss_eval cfo            # fixed model: FCS-ok vs carrier offset at a fixed SNR
     python -m amaranth_wifi.dsss_eval mask           # DsssTx spectrum against the clause 15.4.5.5 mask
+    python -m amaranth_wifi.dsss_eval capture [N]    # capture=True: ACKs inside a frame, and lone frames paired
 
 SNR convention: signal power over noise power in 11 MHz (the chip rate), i.e. Ec/N0 per chip. Eb/N0 at 1 Mbit/s is
 SNR + 10.41 dB (processing gain 11). The noise is added at 60 MS/s, where its power in 11 MHz is sigma^2 x 11/60.
@@ -99,6 +100,26 @@ def resampler_study(snrs=(-5, -4, -3, -2, -1), nsym=30000, seed=1):
     return res
 
 
+def capture_ack(strong_db, n=24, seed=0, capture=True, weak_snr=10, n_body=60, at_us=450):
+    """FCS-good ACKs out of n when an ACK strong_db above a weak_snr-dB 1 Mbit/s frame starts at_us into it, at a
+    random sub-microsecond timing (model, capture on or off; the same waveforms for the same seed)."""
+    rng = np.random.default_rng(seed)
+    got = 0
+    ack = D.ack_psdu(MAC, 0)
+    for _ in range(n):
+        weak = D.tx_frame_any(data_frame(n_body, rng), 0, scale=120.0)
+        x2 = D.tx_frame_any(ack, 0, scale=120.0) * 10 ** (strong_db / 20)
+        o = at_us * 60 + int(rng.integers(0, 60))
+        x = np.zeros(max(len(weak), o + len(x2)), complex)
+        x[:len(weak)] += weak
+        x[o:o + len(x2)] += x2
+        snr = weak_snr + 10 * np.log10(np.mean(np.abs(x) ** 2) / np.mean(np.abs(weak) ** 2))
+        i, q = channel(x, snr, rng)
+        rx = D.receive60(i, q, 0, mac=MAC, capture=capture)
+        got += any(f.fcs_ok and f.psdu == ack for f in rx.frames)
+    return got
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     what = argv[0] if argv else "sweep"
@@ -123,6 +144,15 @@ def main(argv=None):
         for rate in (0, 1):
             for cfo in (-150e3, -100e3, -70e3, -40e3, 0, 40e3, 70e3, 100e3, 150e3):
                 print(rate, cfo, fcs_rate(rate, False, 6 if rate else 2, n=20, cfo_hz=cfo), flush=True)
+    elif what == "capture":
+        n = int(argv[1]) if len(argv) > 1 else 40
+        for dd in (0, 3, 6, 10, 20):
+            print("ack", dd, "dB:", capture_ack(dd, n, seed=dd, capture=False), capture_ack(dd, n, seed=dd), "of", n,
+                  flush=True)
+        for rate, short, snr in ((0, False, -1), (0, False, 0), (0, False, 1), (1, False, 3), (1, False, 4),
+                                 (1, True, 4)):
+            print("lone", rate, short, snr, fcs_rate(rate, short, snr, n=n), fcs_rate(rate, short, snr, n=n,
+                                                                                      capture=True), flush=True)
     elif what == "mask":
         rng = np.random.default_rng(0)
         psdu = bytes(rng.integers(0, 256, 1500, dtype=np.uint8))

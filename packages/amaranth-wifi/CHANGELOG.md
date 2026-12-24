@@ -38,4 +38,9 @@ First release, split out of a private SDR project.
   on the header; codeword search over Equation 16-1; bytes, FCS, RA match and ACK request as for the Barker rates.
   Bit-exact model `DsssRxModel(cck=True)`, sensitivity study `cckswep`. `WifiAp(rx_cck=True)` passes it on. Off by
   default (netlist unchanged).
-- `dsss_air --cck`, `python -m amaranth_wifi.dsssrx OUTDIR --cck`.
+- `DsssRx(capture=True)`: a frame gives way to a stronger DSSS preamble that starts inside it (a peak 5 or more
+  samples off its timing, or twice its energy, for 8 symbols), so an ACK or a client frame overlapping another
+  frame's tail is received. Model `DsssRxModel(capture=True)`, study `dsss_eval capture`; `WifiAp(rx_capture=True)`.
+  Off by default (netlist unchanged). APRX_NOTES "Second receiver context" has the OFDM counterpart (designed, not
+  built).
+- `dsss_air --cck --capture`, `python -m amaranth_wifi.dsssrx OUTDIR --cck --capture`.

@@ -93,6 +93,35 @@ def test_cck_loopback(rate, short, ppm):
         assert ends0[-1][5] == 1 and not [e for e in rx0.events if e[0] == "byte"]
 
 
+def test_capture_takes_a_stronger_ack_inside_a_frame():
+    """capture=True: an ACK 6 dB stronger than a 10 dB frame, starting inside its PSDU at a random timing, is
+    received in most trials (the trials where both peaks fall within CAP_D samples are not); without the option
+    never. A lone frame decodes the same with and without it."""
+    rng = np.random.default_rng(41)
+    got = {False: 0, True: 0}
+    n = 6
+    for k in range(n):
+        weak = D.tx_frame_any(E.data_frame(60, rng), 0, scale=120.0)
+        ack = D.ack_psdu(E.MAC, 0)
+        x2 = D.tx_frame_any(ack, 0, scale=120.0) * 10 ** (6 / 20)
+        o = 450 * 60 + int(rng.integers(0, 60))
+        x = np.zeros(max(len(weak), o + len(x2)), complex)
+        x[:len(weak)] += weak
+        x[o:o + len(x2)] += x2
+        i, q = E.channel(x, 10 + 10 * np.log10(np.mean(np.abs(x) ** 2) / np.mean(np.abs(weak) ** 2)), rng)
+        for cap in (False, True):
+            rx = D.receive60(i, q, 0, mac=E.MAC, capture=cap)
+            got[cap] += any(f.fcs_ok and f.psdu == ack for f in rx.frames)
+    assert got[False] == 0 and got[True] >= n - 2
+    for rate, short in ((0, False), (1, True)):
+        psdu = E.data_frame(40, rng)
+        oi, oq = D.tx_frame(psdu, rate, short)
+        i, q = E.channel(oi + 1j * oq, 4, rng, 60e3, int(rng.integers(0, 60)))
+        a = D.receive60(i, q, 0, mac=E.MAC)
+        b = D.receive60(i, q, 0, mac=E.MAC, capture=True)
+        assert [f.psdu for f in a.frames if f.fcs_ok] == [f.psdu for f in b.frames if f.fcs_ok]
+
+
 def test_no_false_frames_on_noise():
     rng = np.random.default_rng(5)
     for sd in (3, 200):

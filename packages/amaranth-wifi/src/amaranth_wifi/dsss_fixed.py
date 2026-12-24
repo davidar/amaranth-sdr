@@ -80,6 +80,12 @@ LOST_SH = 3                                                # after the SFD: a sy
 LOST_N = 8                                                 # (18 dB under the running reference); 8 weak in a row = lost
 NOSYNC_AT = 48                                             # abort at symbol 48 unless 16 equal descrambled bits
 SYNC_RUN = 16                                              # were seen (a SYNC field is all ones / all zeros)
+CAP_D = 5                                                  # capture (capture=True): after the SFD, a window peak
+CAP_N = 8                                                  # >= CAP_D samples off the tracked timing for CAP_N symbols
+                                                           # in a row ends the frame (lost) and acquires the new peak;
+                                                           # the timing holds while the peak is that far; a window peak
+CAP_JUMP = 1                                               # >= Emax at the SFD << CAP_JUMP counts the same way (a
+                                                           # stronger frame at the same timing)
 SYNC_MAX = 170                                            # symbols from acquisition to the SFD (long: 144)
 MAX_BYTES = 4095
 CRC_MAGIC = fx.CRC_MAGIC
@@ -321,10 +327,12 @@ class DsssRxModel:
     HIST = 400
 
     def __init__(self, det_r=DET_R, det_run=DET_RUN, s_min=S_MIN, rake=RAKE, mac=b"\x02\x6d\x67\x00\x00\x01",
-                 dq_conj=False, keep_t=False, cck=False):
+                 dq_conj=False, keep_t=False, cck=False, capture=False):
         self.det_r, self.det_run, self.s_min, self.rake = det_r, det_run, s_min, rake
         self.cck = cck                                      # DsssRx(cck=True): CCK PSDUs decoded
         self.ce = None                                      # chip engine state (cck=True, from the SFD)
+        self.capture = capture                              # DsssRx(capture=True): re-acquire on a new, stronger
+        self.capn = 0                                       # preamble at another timing (symbols off in a row)
         self.mac = bytes(mac)
         self.dq_conj = dq_conj
         self.keep_t = keep_t
@@ -452,6 +460,7 @@ class DsssRxModel:
         self.locked = False
         self.lastb, self.rl, self.seen = -1, 0, False
         self.weak = 0
+        self.capn = 0
         self.state = "sync"
         self.mode = None
         self.bits = []
@@ -487,7 +496,24 @@ class DsssRxModel:
         cur_arg = lo + ia
         self.emax, self.emin = int(E.max()), int(E.min())
         o = cur_arg - self.t
-        if self.locked:
+        far = self.capture and self.locked and (o >= CAP_D or o <= -CAP_D)
+        if self.capture and self.locked:
+            jump = int(E.max()) >= self.elock << CAP_JUMP
+            self.capn = self.capn + 1 if (far or jump) else 0
+            if self.capn == CAP_N:
+                if self.state == "psdu":
+                    self.events.append(("end", hi, 0, int(self.ra_ok and len(self.buf) >= 10), 0, 0, 1))
+                f = self.f
+                f.end_reason = "capture"
+                f.n_end = hi
+                self.cnt["lost"] += 1
+                self.frames.append(f)
+                self.ce = None
+                self._acquire(hi, cur_arg, int(E.max()), int(E.min()))
+                return True
+        if far:
+            delta = 0                                       # a peak that far is not this frame's: hold the timing
+        elif self.locked:
             delta = (o > 0) - (o < 0)
         else:
             delta = min(DMAX_ACQ_HI, max(DMAX_ACQ_LO, o))
@@ -561,6 +587,7 @@ class DsssRxModel:
                     self.f.n_sfd = n
                     self.state = "hdr"
                     self.locked = True
+                    self.elock = self.emax
                     self.bits = []
                     if self.cck:
                         self._ce_start(n)

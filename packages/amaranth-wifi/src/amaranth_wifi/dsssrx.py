@@ -45,8 +45,9 @@ class DsssRx(wiring.Component):
     """cck: build option, CCK PSDU decode (5.5 and 11 Mbit/s; DSSS_NOTES "CCK decode"). Off (the default): the
     header-only receiver, netlist unchanged."""
 
-    def __init__(self, cck=False):
+    def __init__(self, cck=False, capture=False):
         self.cck_decode = bool(cck)
+        self.capture = bool(capture)
         sig = {
             "y_i": In(signed(16)), "y_q": In(signed(16)), "y_stb": In(1),
             "det_r": In(8, init=M.DET_R), "det_run": In(4, init=M.DET_RUN), "s_min": In(16, init=M.S_MIN >> 8),
@@ -66,6 +67,7 @@ class DsssRx(wiring.Component):
         m = Module()
         SPS = M.SPS
         dec = self.cck_decode
+        cap = self.capture
 
         # ------------------------------------------------------------------ sample counter, phase, delay line
         n = Signal(IDX); ph = Signal(range(SPS))
@@ -234,12 +236,29 @@ class DsssRx(wiring.Component):
         o = Signal(signed(IDX))
         m.d.comb += o.eq(carg_f - t)
         delta = Signal(signed(6))
+        far = Signal()
+        if cap:
+            # capture: a window peak >= CAP_D samples off the tracked timing is not this frame's; hold the timing,
+            # and after CAP_N such symbols in a row end the frame (lost) and acquire the new peak
+            m.d.comb += far.eq(locked & ((o >= M.CAP_D) | (o <= -M.CAP_D)))
         with m.If(locked):
             m.d.comb += delta.eq(Mux(o > 0, 1, Mux(o < 0, -1, 0)))
         with m.Else():
             m.d.comb += delta.eq(Mux(o > M.DMAX_ACQ_HI, M.DMAX_ACQ_HI, Mux(o < M.DMAX_ACQ_LO, M.DMAX_ACQ_LO, o)))
+        if cap:
+            with m.If(far):
+                m.d.comb += delta.eq(0)
         tnew = Signal(IDX)
         m.d.comb += tnew.eq(t + SPS + delta)
+        capn = Signal(range(M.CAP_N + 1)); cap_now = Signal(); blc = Signal(range(M.E_W + 1))
+        elock = Signal(M.E_W); jump = Signal()
+        if cap:
+            m.d.comb += jump.eq(locked & (cmax_f >= (elock << M.CAP_JUMP)))
+            m.d.comb += cap_now.eq(stb7 & (st == FRAME) & (n7 == wend) & ~self.blank & (far | jump) &
+                                   (capn + 1 == M.CAP_N))
+            for i in range(M.E_W):
+                with m.If(cmax_f[i]):
+                    m.d.comb += blc.eq(i + 1)
 
         ev_n_sample = Signal(IDX)
         # outputs default
@@ -259,6 +278,14 @@ class DsssRx(wiring.Component):
                             m.d.sync += [emax.eq(cmax_f), emin.eq(cmin_f), t.eq(tnew), wend.eq(tnew + M.WPOST),
                                          wfirst.eq(1), go.eq(1), go_dr.eq(sat(accr_f, M.D_W)),
                                          go_di.eq(sat(acci_f, M.D_W)), go_n.eq(n7)]
+                            if cap:
+                                m.d.sync += capn.eq(Mux(far | jump, capn + 1, 0))
+                                with m.If(cap_now):
+                                    nearc = (n7 - carg_f)[:IDX] < 8
+                                    tc = carg_f + Mux(nearc, SPS, 2 * SPS)
+                                    m.d.sync += [go.eq(0), capn.eq(0), t.eq(tc), wend.eq(tc + M.WPOST), locked.eq(0),
+                                                 sh.eq(Mux(2 * blc > M.SH_K, 2 * blc - M.SH_K, 0)),
+                                                 cnt["acq"].eq(cnt["acq"] + 1), cnt["lost"].eq(cnt["lost"] + 1)]
                 with m.Case(CCK):
                     with m.If((n7 == cck_until) if not dec else C(0, 1)):
                         m.d.comb += cck_end_now.eq(1)
@@ -319,6 +346,14 @@ class DsssRx(wiring.Component):
         acq_now = Signal()
         m.d.comb += acq_now.eq(stb7 & idle_now & (st != FRAME) & (st != CCK) & (ph7 == SPS - 1) & ~self.blank &
                                bany_f & (run + 1 >= self.det_run))
+        if cap:
+            with m.If(cap_now):
+                m.d.sync += [lastv.eq(0), rl.eq(0), seen.eq(0), weak.eq(0)]
+                m.d.sync += [R_r.eq(M.R_INIT), R_i.eq(0), desc.eq(0), sr24.eq(0), nsym.eq(0), sub.eq(SY),
+                             short.eq(0), ps.eq(PI)] + ([ce_on.eq(0)] if dec else [])
+                with m.If(sub == PS):
+                    m.d.sync += [self.rx_end.eq(1), self.fcs_ok.eq(0), self.ra_match.eq(ra_ok & (nby >= 10)),
+                                 self.ack.eq(0), self.cck.eq(0), self.lost.eq(1), self.ev_n.eq(n7)]
         with m.If(acq_now):
             m.d.sync += [lastv.eq(0), rl.eq(0), seen.eq(0), weak.eq(0)]
             m.d.sync += [R_r.eq(M.R_INIT), R_i.eq(0), desc.eq(0), sr24.eq(0), nsym.eq(0), sub.eq(SY),
@@ -419,6 +454,8 @@ class DsssRx(wiring.Component):
                         m.d.sync += [rl.eq(rln), lastb.eq(b), lastv.eq(1), seen.eq(seen | (rln >= M.SYNC_RUN))]
                         seen_n = seen | (rln >= M.SYNC_RUN)
                         with m.If((s24 == M.PAT_LONG) | (s24 == M.PAT_SHORT)):
+                            if cap:
+                                m.d.sync += elock.eq(emax)                 # Emax of the SFD's window
                             m.d.sync += [sub.eq(HD), short.eq(s24 == M.PAT_SHORT), locked.eq(1), hcnt.eq(0),
                                          crc16.eq(0xFFFF)]
                             if dec:
@@ -875,12 +912,12 @@ class DsssRx(wiring.Component):
 
 
 def main(argv=None):
-    """python -m amaranth_wifi.dsssrx OUTDIR [--cck]: Yosys synth_xilinx (xc7) out-of-context estimate of DsssRx
-    (with the option given). yosys on PATH, AMARANTH_USE_YOSYS=system."""
+    """python -m amaranth_wifi.dsssrx OUTDIR [--cck] [--capture]: Yosys synth_xilinx (xc7) out-of-context estimate of
+    DsssRx (with the options given). yosys on PATH, AMARANTH_USE_YOSYS=system."""
     import os, subprocess, sys
     from amaranth.back import rtlil
     argv = sys.argv[1:] if argv is None else argv
-    kw = {k: True for k in ("cck",) if "--" + k in argv}
+    kw = {k: True for k in ("cck", "capture") if "--" + k in argv}
     out = [a for a in argv if not a.startswith("--")][0]
     os.makedirs(out, exist_ok=True)
     il = os.path.join(out, "dsssrx.il")

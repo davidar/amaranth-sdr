@@ -1,9 +1,10 @@
 """Run the bit-exact DSSS receiver model on an air recording and compare with airmac's float DSSS decode.
 
     OMP_NUM_THREADS=1 python -m amaranth_wifi.dsss_air AIR.npy --fc 2447e6 [--ref AIRMAC.json] [--secs S] [--out J]
-                                                         [--cck]
+                                                         [--cck] [--capture]
 
---cck runs the model with CCK decode (DsssRxModel(cck=True)); the summary then counts the frames per rate.
+--cck runs the model with CCK decode (DsssRxModel(cck=True)), --capture with capture (DsssRxModel(capture=True));
+the summary counts the frames per rate.
 
 The reference is airmac's DsssRx (dsss.py's blind channel-matched receiver extended with the short preamble and
 CCK headers), whose per-file results airmac.py writes as <name>.airmac.json. A reference frame is
@@ -22,10 +23,10 @@ from . import dsss_fixed as D
 from . import fixed as fx
 
 
-def run_file(path, fc, lo=2429e6, secs=None, chunk=1_000_000, cck=False):
+def run_file(path, fc, lo=2429e6, secs=None, chunk=1_000_000, cck=False, capture=False):
     a = np.load(path, mmap_mode="r")
     n = len(a) if secs is None else min(len(a), int(secs * 60e6))
-    rx = D.DsssRxModel(cck=cck)
+    rx = D.DsssRxModel(cck=cck, capture=capture)
     for yr, yi in D.front60_chunks(a[:n], fx.inc_for(fc - lo), chunk):
         rx.feed(yr, yi)
     return rx
@@ -74,9 +75,10 @@ def main(argv=None):
     ap.add_argument("--ref")
     ap.add_argument("--out")
     ap.add_argument("--cck", action="store_true", help="CCK decode (DsssRxModel(cck=True))")
+    ap.add_argument("--capture", action="store_true", help="capture (DsssRxModel(capture=True))")
     a = ap.parse_args(argv)
     t0 = time.time()
-    rx = run_file(a.path, a.fc, a.lo, a.secs, cck=a.cck)
+    rx = run_file(a.path, a.fc, a.lo, a.secs, cck=a.cck, capture=a.capture)
     res = {"file": a.path, "runtime_s": round(time.time() - t0, 1)}
     if a.ref:
         res.update(compare(rx, a.ref, a.secs))
