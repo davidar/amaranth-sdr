@@ -1,5 +1,11 @@
 r"""WifiCsi: a Wi-Fi OFDM channel-state receiver (docs/WIFI_NOTES.md "Gateware plan"); words tagged source 53 by default.
 
+Deprecated: WifiApRx(csi=True) (aprx.py, docs/APRX_NOTES.md "Channel-state reports") sends the same records, in the
+same format and with the same record gate, rate limiter and command fields 3-6, from the access point receiver's
+own channel estimate, so a design needs one OFDM receiver instead of two. WifiCsi stays for this release as the
+reference those reports are compared with (apcsicmp.py) and will be removed in 0.2.0. fixed.py, the record format
+and the host-side tools stay.
+
     60 MS/s complex window --> WifiFront (mixer to the Wi-Fi channel, /3, detector) --> sample buffer
                                                                                   \--> WifiProc --> words
 
@@ -26,6 +32,8 @@ and EOF. Between records, every 2^20 samples (20 MS/s, 52.4 ms), a status record
 (fixed.status_words: [23:21] index, [15:0] counter): records stopped by the gate's SNR half, by the limiter,
 overflowed frames, candidates dropped by a full candidate FIFO, L-SIG decodes, records stopped by the CFO half. 16-bit counters from reset, wrapping. The timestamp base is `now` at the first input sample after reset (or enable).
 """
+import warnings
+
 from amaranth import *
 from amaranth.lib import wiring, memory
 from amaranth.lib.wiring import In, Out
@@ -88,6 +96,9 @@ class WifiCsi(wiring.Component):
         # en_reset: the receiver's enable after reset (command field 3 bit 0). 0 = held (reset + no strobes) until
         # the host enables it (a staged start-up that brings blocks up one at a time).
         # opcode: the command words' [31:24] this receiver answers; source: the 6-bit tag in [31:26] of its words.
+        warnings.warn("WifiCsi is deprecated and will be removed in amaranth-wifi 0.2.0: use WifiApRx(csi=True), "
+                      "which sends the same records (docs/APRX_NOTES.md, \"Channel-state reports\")",
+                      DeprecationWarning, stacklevel=2)
         self.block, self.nblk, self.debug, self.en_reset = block, nblk, debug, en_reset
         self.opcode, self.source = opcode, source
         super().__init__({

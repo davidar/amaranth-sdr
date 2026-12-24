@@ -6,7 +6,10 @@ from .wifirx import WifiCsi
 
 
 def run_csi(i, q, block=256, nblk=2, tail_clocks=40000, cmds=(), vcd=None):
-    dut = WifiCsi(block=block, nblk=nblk, debug=True)
+    import warnings
+    with warnings.catch_warnings():               # a driver for the deprecated block (wifirx.py)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        dut = WifiCsi(block=block, nblk=nblk, debug=True)
     sim = Simulator(dut)
     sim.add_clock(1 / 120e6)
     words, dbgs = [], []

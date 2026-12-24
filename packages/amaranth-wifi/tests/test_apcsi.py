@@ -198,3 +198,9 @@ def test_wifiap_csi_elaborates():
     il = rtlil.convert(ap, name="top")
     assert ap.rx.csi and ap.rx.ap_ports and ap.rx.csi_en_reset == 0 and "csi_word" in il
 
+
+def test_wificsi_deprecated():
+    """WifiCsi warns: superseded by WifiApRx(csi=True), removal in 0.2.0."""
+    from amaranth_wifi.wifirx import WifiCsi
+    with pytest.warns(DeprecationWarning, match="WifiApRx\\(csi=True\\)"):
+        WifiCsi()

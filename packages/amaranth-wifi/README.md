@@ -1,8 +1,8 @@
 # amaranth-wifi
 
 IEEE 802.11 PHY blocks for [Amaranth HDL](https://amaranth-lang.org/), with the numpy models they are tested
-against: an OFDM channel-state (CSI) receiver, a streaming OFDM receiver and the DSSS path for an access point, an
-OFDM modulator for all eight legacy rates, and a block that ties them to a small real-time MAC (SIFS
+against: a streaming OFDM receiver that also reports channel-state information (CSI), the DSSS path for an access
+point, an OFDM modulator for all eight legacy rates, and a block that ties them to a small real-time MAC (SIFS
 acknowledgements, CSMA/CA, beacon timestamps). Every gateware block is bit-exact with a fixed-point numpy model,
 and those models are measured against floating-point references, so the long sensitivity runs on the models stand
 for the gateware. Implemented from IEEE Std 802.11-2024 (clauses 15-17 for the PHYs, 9 and 10 for frames and MAC
@@ -10,8 +10,8 @@ timing); the transmitter is checked against the standard's Annex I.1 example fra
 
 | Module | Block | What it does |
 |---|---|---|
-| `amaranth_wifi.wifirx` | `WifiCsi` | OFDM CSI receiver: 60 MS/s complex in, one record per frame (timing, CFO, SNR, L-SIG, HT-SIG flags, 52 channel values, first PSDU bytes of FCS-checked 6/9 Mbit/s frames) |
-| `amaranth_wifi.aprx` | `WifiApRx` | streaming OFDM receiver, all eight legacy rates, address table, end-of-frame strobe for a SIFS ACK, CCA |
+| `amaranth_wifi.aprx` | `WifiApRx` | streaming OFDM receiver, all eight legacy rates, address table, end-of-frame strobe for a SIFS ACK, CCA; with `csi=True` one channel-state record per frame (timing, CFO, SNR, L-SIG, 52 channel values, first PSDU bytes of FCS-checked frames) |
+| `amaranth_wifi.wifirx` | `WifiCsi` | deprecated (removed in 0.2.0): the separate OFDM CSI receiver whose records `WifiApRx(csi=True)` now sends |
 | `amaranth_wifi.dsssrx`, `dssstx` | `DsssRx`, `DsssTx` | DSSS 1 and 2 Mbit/s receive (header, PSDU, FCS, ACK request) and transmit (frames and 1 Mbit/s ACKs) |
 | `amaranth_wifi.wifitx` | `WifiTx` | OFDM modulator, 6-54 Mbit/s, x3 interpolation to 60 MS/s, fast ACK path, beacon TSF insertion |
 | `amaranth_wifi.ap` | `WifiAp`, `ApMac` | the receivers and transmitters above with an access point's real-time MAC; host-side command helpers and a word decoder |
@@ -20,7 +20,7 @@ timing); the transmitter is checked against the standard's Annex I.1 example fra
 | `amaranth_wifi.txmodel`, `ofdmdemod` | | transmitter model and frame builders (beacon, probe response, authentication, association response, ACK, data); all-rate demodulator |
 | `amaranth_wifi.dsss` | | blind DSSS beacon reader for recordings |
 | `amaranth_wifi.vcsi`, `vaprx` | | Verilator harnesses for the two OFDM receivers (need Verilator and Yosys) |
-| `amaranth_wifi.air`, `airmac`, ... | | command-line tools for 60 MS/s air recordings (frame census, SIFS timing, model vs gateware) |
+| `amaranth_wifi.air`, `airmac`, `apcsicmp`, ... | | command-line tools for 60 MS/s air recordings (frame census, SIFS timing, model vs gateware, the AP receiver's CSI against the CSI receiver's) |
 
 Provenance: extracted from a private SDR station project built around an AD9361-based Kintex-7 FPGA board, where
 the blocks ran inside a larger design beside Thread and Bluetooth LE receivers, at 120 MHz on a 60 MS/s window.
@@ -49,13 +49,14 @@ y = y * np.exp(2j * np.pi * -17e6 / 60e6 * n)                 # the Wi-Fi channe
 rng = np.random.default_rng(1)
 y = 300 * y / np.sqrt(np.mean(np.abs(x) ** 2)) + 4 * (rng.standard_normal(len(n)) + 1j * rng.standard_normal(len(n)))
 i, q = np.round(y.real).astype(int), np.round(y.imag).astype(int)   # 12-bit ADC samples
-recs, _ = fx.receiver(i, q, fx.inc_for(-17e6), block=256, nblk=8)   # the bit-exact model of WifiCsi
-r = recs[0]
+from amaranth_wifi import aprx_fixed as ax
+frames, _ = ax.receiver(i, q, ax.Cfg(inc=fx.inc_for(-17e6), block=256, nblk=8, gate_snr=24, gate_cfo=49))
+r = ax.csi_select(frames)[0]                                   # the bit-exact model of WifiApRx(csi=True)
 print(r.rate, r.fcs_ok, r.snr_q / 4, r.H.shape)                # 6 True 31.75 (52, 2)
 ```
 
-`WifiCsi(block=256, nblk=8)` run on the same samples (Verilator harness `amaranth_wifi.vcsi`) sends exactly
-`fx.record_words(r)`.
+`WifiApRx(block=256, nblk=8, csi=True)` run on the same samples (Verilator harness `amaranth_wifi.vaprx`, built
+with `--csi`) sends exactly `ax.csi_words(frames)` on its report port, and its frame words on the other.
 
 Requires Python 3.11 or newer, Amaranth 0.5, numpy and scipy. Tested locally with Python 3.14 and Amaranth 0.5.10.
 The Verilator tests need Verilator (5.0x) and Yosys on PATH; `_vtools.py` lists the environment variables.
@@ -76,9 +77,10 @@ word stream:
 
 | Block | Parameters (defaults) | Fields, word layout |
 |---|---|---|
-| `WifiCsi(block, nblk, debug, en_reset, opcode=0x40, source=53)` | NCO increment, detector gate, enable/label, SNR / CFO record gate, rate limiter | [docs/WIFI_NOTES.md](docs/WIFI_NOTES.md) "CSI record as packet words", "Record gate" |
 | `WifiApRx(block, nblk, debug, ap_ports, opcode=0x41, source=52)` | NCO, detector, address table, candidate gate | [docs/APRX_NOTES.md](docs/APRX_NOTES.md) "Commands", "Words" |
-| `WifiAp(..., rx_opcode, rx_source, opcodes=(0x45, 0x46, 0x47), source=50)` | channel, addresses, timing, control; TX data and header | `ap.py` docstring |
+| `WifiApRx(..., csi=True, csi_opcode=0x40, csi_source=53, csi_en_reset=1)` | the reports: enable/label, SNR / CFO record gate, rate limiter (the CSI receiver's fields) | [docs/APRX_NOTES.md](docs/APRX_NOTES.md) "Channel-state reports"; record format [docs/WIFI_NOTES.md](docs/WIFI_NOTES.md) "CSI record as packet words", "Record gate" |
+| `WifiAp(..., rx_opcode, rx_source, opcodes=(0x45, 0x46, 0x47), source=50, csi, csi_opcode, csi_source)` | channel, addresses, timing, control; TX data and header; the receiver's reports | `ap.py` docstring |
+| `WifiCsi(block, nblk, debug, en_reset, opcode=0x40, source=53)` (deprecated) | NCO increment, detector gate, enable/label, SNR / CFO record gate, rate limiter | [docs/WIFI_NOTES.md](docs/WIFI_NOTES.md) |
 
 `WifiTx`, `DsssRx` and `DsssTx` have plain ports (byte streams, arm/start, event pulses) and no command decoder.
 
@@ -86,7 +88,8 @@ word stream:
 
 - `WifiCsi` and `WifiApRx` buffer samples and process frames iteratively; a record or end strobe follows the end of
   the frame by a few microseconds (`WifiApRx`: 4.4 to 9.9 µs after the last OFDM sample, which leaves about 6 µs of
-  the 16 µs SIFS + signal extension for the ACK transmit path).
+  the 16 µs SIFS + signal extension for the ACK transmit path). A `csi=True` report starts at the end strobe and
+  takes about 75 clocks more; it never delays the strobe.
 - `WifiAp` schedules OFDM ACKs and DSSS ACKs sample-exactly from the receivers' end stamps; the delays `d_ofdm` and
   `d_dsss` are set for 16.15 µs and 10 µs at the antenna with 1.45 µs of radio latency outside the FPGA. Another
   radio needs its own constants.
@@ -100,8 +103,9 @@ word stream:
 | OFDM AP receiver sensitivity (model = gateware, AWGN, ±25 ppm, 1000 bytes, 90 % FCS ok) | 3.7 dB at 6 Mbit/s, 11.7 dB at 24, 21.7 dB at 54; within 0.6 dB of a tuned float receiver from 6 to 48 Mbit/s |
 | DSSS receiver (90 % FCS ok, 104 bytes) | ≈ 0 dB SNR at 1 Mbit/s, ≈ 4 dB at 2 Mbit/s; ±150 kHz carrier offset |
 | CSI receiver vs float model on air recordings | same frames, CSI error about −56 dB NMSE (median) against the float model's estimate |
+| AP receiver's CSI reports vs the CSI receiver on air recordings | every CSI record but one (a 5 dB frame) has a report, L-SIG identical; H within −47 to −51 dB NMSE (median) once the one-sample window offset is aligned; plus 88 FCS-good frames the CSI receiver missed |
 | CSI receiver resources | Vivado OOC on xc7k325t: 15.8k LUT, 16.3k FF, 106 DSP, 23 BRAM tiles, 120 MHz with +0.44 ns slack |
-| Other resources (Yosys estimates, xc7) | WifiApRx 27.4k LUT / 61 DSP; WifiTx 7.9k LUT / 22 DSP; DsssRx 3.3k LUT / 11 DSP; DsssTx 1.0k LUT / 6 DSP |
+| Other resources (Yosys estimates, xc7) | WifiApRx 27.6k LUT / 61 DSP (+0.9k LUT and one RAMB18 with `csi=True`); WifiTx 7.9k LUT / 22 DSP; DsssRx 3.3k LUT / 11 DSP; DsssTx 1.0k LUT / 6 DSP |
 
 ## Design notes
 
@@ -140,11 +144,12 @@ Air recordings are not shipped. A recording is a `.npy` int16 array of shape (n,
 
   The host relay, the arbitration with other transmitters and the radio set-up belong to the parent design, not to
   this package.
-- Legacy rates only. HT and HE frames are detected, not decoded (the CSI receiver reports HT-SIG; no HT-LTF CSI).
+- Legacy rates only. HT frames are detected, not decoded (the deprecated CSI receiver reports HT-SIG and HE; the
+  AP receiver's reports flag HT only; no HT-LTF CSI).
   CCK (5.5 and 11 Mbit/s) payloads are not received; the DSSS receiver recognises their headers.
 - One frame at a time per receiver; a frame that starts inside another is lost.
-- The CSI receiver estimates the channel from the LTF only; decision-directed refinement exists in the float model,
-  not in the gateware. CSI values are relative (no absolute gain).
+- Channel estimates are from the LTF only; decision-directed refinement exists in the float model, not in the
+  gateware. CSI values are relative (no absolute gain).
 - The transmitters' spectral mask was checked on the digital signal only; the PA decides the real mask.
 - The SIFS constants include one radio's measured latency; the AD9361's TX path delay for Wi-Fi was not measured
   separately.

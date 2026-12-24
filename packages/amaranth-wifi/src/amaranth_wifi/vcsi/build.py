@@ -35,7 +35,11 @@ def gen_verilog(block, nblk, debug, force=False):
         return v
     t = time.time()
     il = d / "wificsi.il"
-    il.write_text(rtlil.convert(WifiCsi(block=block, nblk=nblk, debug=debug), name="wificsi"))
+    import warnings
+    with warnings.catch_warnings():               # the reference harness of a deprecated block (wifirx.py)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        dut = WifiCsi(block=block, nblk=nblk, debug=debug)
+    il.write_text(rtlil.convert(dut, name="wificsi"))
     # relative names, run in the build directory: Amaranth's bundled (WebAssembly) Yosys sees only its working directory
     script = f"read_rtlil {il.name}; proc -nomux -norom; memory_collect; write_verilog -norename {v.name}.tmp"
     subprocess.run([*yosys_cmd(), "-q", "-p", script], check=True, env=tool_env(), stderr=subprocess.DEVNULL, cwd=d)

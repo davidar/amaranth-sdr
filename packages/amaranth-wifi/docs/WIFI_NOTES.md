@@ -188,6 +188,10 @@ That is about 3% of the XC7K325T's LUTs and 2% of its DSPs.
 
 ## Gateware vs model
 
+WifiCsi is deprecated (removal in 0.2.0): `WifiApRx(csi=True)` sends the same records from the access point
+receiver's estimate (APRX_NOTES.md "Channel-state reports", with the comparison against this receiver). The record
+format, the record gate and the rate limiter below stay; so do `fixed.py` and the tools.
+
 The receiver exists in Amaranth as `wifirx.py` (WifiCsi = `wififront.py` + `wifiproc.py`). Its arithmetic is
 specified bit for bit by `fixed.py`, the
 fixed-point model, and every width there is justified in its comments. So the acceptance has two halves:

@@ -8,7 +8,11 @@ First release, split out of a private SDR project.
   CFO, LTF timing and channel estimate, L-SIG, HT-SIG detection, FCS check of 6 and 9 Mbit/s frames), one record of
   52 CSI values per frame, with an SNR / CFO record gate, a rate limiter and a status record.
 - `WifiApRx`: streaming OFDM receiver for an access point, all eight legacy rates, address table, an end-of-frame
-  strobe in time for a SIFS ACK, energy and frame CCA.
+  strobe in time for a SIFS ACK, energy and frame CCA. With `csi=True` it also sends `WifiCsi`'s channel-state
+  records (same format, record gate, rate limiter and command fields) from its own LTF estimate, without delaying
+  its frames or ACKs; `WifiAp(csi=True)` passes them on (docs/APRX_NOTES.md "Channel-state reports").
+- `WifiCsi` is deprecated in favour of `WifiApRx(csi=True)` and will be removed in 0.2.0; `fixed.py`, the record
+  format and the tools that compare against it stay.
 - `DsssRx` / `DsssTx`: clause 15/16 DSSS at 1 and 2 Mbit/s (long and short preamble; CCK headers recognised).
 - `WifiTx`: OFDM modulator for all eight legacy rates with an x3 interpolator to 60 MS/s, a fast ACK path and
   beacon TSF insertion.

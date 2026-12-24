@@ -214,7 +214,7 @@ tuned reports more L-SIG passes: its parity-only check lets more noise through (
 
 `WifiApRx(csi=True)` also sends the records of the CSI receiver (`WifiCsi`, WIFI_NOTES.md "CSI record as packet
 words"), in the same word format, from this receiver's own LTF estimate. A design that wants both an access point
-and channel-state information needs one OFDM receiver instead of two.
+and channel-state information needs one OFDM receiver instead of two. `WifiCsi` is deprecated and goes in 0.2.0.
 Files: `apcsi.py` (`CsiReport`), the model `aprx_fixed.csi_rec` / `csi_select` / `csi_words`, the comparison tool
 `apcsicmp.py`, the tests `test_apcsi.py`.
 

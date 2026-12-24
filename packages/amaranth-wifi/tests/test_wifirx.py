@@ -12,6 +12,8 @@ import pytest
 from amaranth_wifi import fixed as fx
 from amaranth_wifi.synth import synth, frames_spec
 
+pytestmark = pytest.mark.filterwarnings("ignore:WifiCsi is deprecated:DeprecationWarning")
+
 HAVE_VERILATOR = bool(shutil.which(os.environ.get("VERILATOR", "verilator")))
 need_v = pytest.mark.skipif(not HAVE_VERILATOR, reason="needs Verilator")
 CMD = 0x40
