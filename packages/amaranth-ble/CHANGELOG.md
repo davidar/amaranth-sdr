@@ -31,6 +31,11 @@ First release, split out of a private SDR project.
   bare bytes). Non-BLE framings belong in front of a `GfskMod`, beside a `BleFramer`, not inside `BleTx`.
 - `Csa2`: channel selection algorithm #2 as a multi-cycle FSM (17 clocks, at most 56 when remapping); Python
   references for algorithms #1 and #2.
+- `AesCcm`: link-layer AES-CCM peripheral for a soft CPU, after Nordic's CCM peripheral: key / counter / direction /
+  IV registers, a 512-byte PDU buffer, one in-place encrypt (MIC appended, length + 4) or decrypt (MIC checked,
+  length - 4) per START; the ECB registers double as a plain AES-128 block. Three own encrypt-only AES-128 cores with
+  the key schedule on the fly (`lut32` 51 clocks per block, `lut128` and `tbox128` 11); `aes128_encrypt` (FIPS-197)
+  and `ccm_ref` (RFC 3610, BLE profile) references; the Core specification's encryption sample data as `SAMPLE_*`.
 - numpy golden models (`rx_model`, `tx_model`, framing, channel emulation) and simulator harnesses.
 - Constants checked against the Bluetooth Core Specification: CRC and whitening shift registers transcribed from
   Vol 6 Part B, channel selection against the sample data of Vol 6 Part C.

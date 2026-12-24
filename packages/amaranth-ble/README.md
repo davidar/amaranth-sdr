@@ -13,6 +13,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 | `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
+| `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
 | `amaranth_ble.simutil` | | simulator harnesses `run_rx`, `run_tx`, `run_tx_frames` |
 | `amaranth_ble.synth_check` | | Verilog and a Yosys resource count: `python -m amaranth_ble.synth_check OUTDIR` |
@@ -149,6 +150,26 @@ packets and other framings through one modulator, with whatever symbol rate and 
 unmapped channel is used, at most 56 when it is remapped. Port table, algorithm and resources in
 [`docs/CSA_NOTES.md`](docs/CSA_NOTES.md).
 
+### `AesCcm(core="lut32")`
+
+A memory-mapped peripheral for the CPU that runs the link layer, in the shape of Nordic's nRF52 CCM peripheral: the
+CPU writes the session key, packet counter, direction bit and IV to registers and the PDU (header, length, payload)
+into a 512-byte buffer inside the block, starts it, and polls (or takes `irq`). Encrypt appends the 4-octet MIC and
+adds 4 to the length octet; decrypt checks the MIC (MIC_OK / MIC_FAIL) and subtracts 4. The CCM profile is the
+Core specification's (Vol 6 Part E: M = 4, L = 2, the 13-octet nonce from packetCounter, directionBit and IV, the
+header octet masked by HMASK, default 0xE3, as the AAD). The 16 ECB registers alone are a plain AES-128 encryption
+block for SMP and HCI_LE_Encrypt. Bus: 10-bit word address, 32-bit data, `we` / `re` one clock each, `rdata` the
+clock after `re`; the full register map is in the module docstring and in [`docs/CCM_NOTES.md`](docs/CCM_NOTES.md).
+
+| `core=` | AES | clocks per block | whole peripheral, Yosys xc7 | 251-octet PDU, encrypt / decrypt |
+|---|---|---|---|---|
+| `"lut32"` (default) | 4 S-boxes in LUTs, one column per clock | 51 | ~1,830 LUT, 1,315 FF, 1 RAMB18 | 1,855 / 1,849 clocks (15.5 µs at 120 MHz) |
+| `"lut128"` | 20 S-boxes in LUTs, one round per clock | 11 | ~2,460 LUT, 1,184 FF, 1 RAMB18 | 455 / 449 clocks |
+| `"tbox128"` | T-tables in 8 RAMB36, one round per clock | 11 | ~2,100 LUT, 1,184 FF, 1 RAMB18 + 8 RAMB36 | 455 / 449 clocks |
+
+All three compute the key schedule on the fly, so the key register is the only key state. Any of them leaves
+most of the 150 µs inter-frame space for the CPU when both directions carry a 251-octet PDU.
+
 ## Headline results
 
 ### Receiver structure
@@ -195,6 +216,8 @@ inside a complete design.
 - [`docs/CSA_NOTES.md`](docs/CSA_NOTES.md): channel selection references and `Csa2`.
 - [`docs/FOLD_NOTES.md`](docs/FOLD_NOTES.md): `BleRxBank`: why fold, the pipeline, the exact rewriting of the
   correlator, timing alignment, how it is verified, cost.
+- [`docs/CCM_NOTES.md`](docs/CCM_NOTES.md): `AesCcm`: register map, engine sequence and clock counts, the three AES
+  cores and their cost, tests.
 
 ## Tests
 
@@ -238,6 +261,10 @@ rules as a document; the model's framing is tested against it and `BleRx` is for
   from model runs rather than captures.
 - `rssi` is a relative log code; dBm needs the radio's gain and a reference. The modulator has no power ramp.
 - `Csa2` has so far run only in simulation.
+- `AesCcm` has so far run only in simulation (the Core specification's encryption sample data, random PDUs against
+  `ccm_ref`, which is itself checked against the `cryptography` package's AES-CCM when that is installed, and the
+  emitted Verilog in Icarus) and in a Verilator model of a soft CPU driving it; it has not been on hardware or
+  through a vendor timing report.
 
 ## Licence
 
