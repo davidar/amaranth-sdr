@@ -10,6 +10,8 @@
 // --ev: rx_end events, int64 (clock, flags, end_ts, ra_lo32): flags bit 0 fcs_ok, 1 to_us, 2 ack_req, 3 group,
 //       [7:4] rate nibble.
 // --cca: int64 (clock, cca, cca_ed) at every change of either.
+// --csi FILE (builds with WIFI_CSI, WifiApRx(csi=True)): the channel-state report words, u32; --csi-hold N holds
+//       csi_ready low for the first N clocks after the commands.
 #include "Vwifiaprx.h"
 #include "verilated.h"
 #include <chrono>
@@ -23,6 +25,7 @@ int main(int argc, char** argv) {
     if (argc < 5) { fprintf(stderr, "usage: %s IN OFFSET COUNT OUT [--cmds F] [--tail N] [--dbg F] [--progress N]\n", argv[0]); return 2; }
     const char* in_path = argv[1]; long offset = atol(argv[2]); long count = atol(argv[3]); const char* out_path = argv[4];
     const char* cmd_path = nullptr; const char* dbg_path = nullptr; const char* ev_path = nullptr; const char* cca_path = nullptr; long tail = 0, progress = 0;
+    const char* csi_path = nullptr; long csi_hold = 0;
     for (int k = 5; k + 1 < argc; k += 2) {
         if (!strcmp(argv[k], "--cmds")) cmd_path = argv[k + 1];
         else if (!strcmp(argv[k], "--tail")) tail = atol(argv[k + 1]);
@@ -30,6 +33,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[k], "--ev")) ev_path = argv[k + 1];
         else if (!strcmp(argv[k], "--cca")) cca_path = argv[k + 1];
         else if (!strcmp(argv[k], "--progress")) progress = atol(argv[k + 1]);
+        else if (!strcmp(argv[k], "--csi")) csi_path = argv[k + 1];
+        else if (!strcmp(argv[k], "--csi-hold")) csi_hold = atol(argv[k + 1]);
     }
     FILE* fin = fopen(in_path, "rb"); if (!fin) { perror(in_path); return 1; }
     fseek(fin, offset, SEEK_SET);
@@ -38,6 +43,9 @@ int main(int argc, char** argv) {
     FILE* fev = ev_path ? fopen(ev_path, "wb") : nullptr;
     FILE* fcca = cca_path ? fopen(cca_path, "wb") : nullptr;
     int last_cca = -1;
+    FILE* fcsi = csi_path ? fopen(csi_path, "wb") : nullptr;
+    std::vector<uint32_t> cbuf;
+    long csi_from = 0;
     std::vector<uint32_t> cmds;
     if (cmd_path) {
         FILE* f = fopen(cmd_path, "rb"); if (!f) { perror(cmd_path); return 1; }
@@ -61,6 +69,11 @@ int main(int argc, char** argv) {
                             (int64_t)top->rx_end_ts, (int64_t)(top->rx_ra & 0xFFFFFFFFull)};
             fwrite(r, 8, 4, fev);
         }
+#ifdef WIFI_CSI
+        top->csi_ready = clocks >= csi_from;
+        top->eval();
+        if (fcsi && top->csi_valid && top->csi_ready) cbuf.push_back(top->csi_word);
+#endif
         if (fcca) {
             int c = top->cca | (top->cca_ed << 1);
             if (c != last_cca) { int64_t r[3] = {clocks, (int64_t)(c & 1), (int64_t)(c >> 1)}; fwrite(r, 8, 3, fcca); last_cca = c; }
@@ -72,6 +85,7 @@ int main(int argc, char** argv) {
     for (int k = 0; k < 4; ++k) tick();
     top->rst = 0; tick();
     for (uint32_t c : cmds) { top->cmd = c; top->cmd_stb = 1; tick(); top->cmd_stb = 0; }
+    csi_from = clocks + csi_hold;
     const long chunk = 1 << 16;
     std::vector<int16_t> buf(2 * chunk);
     auto t0 = std::chrono::steady_clock::now();
@@ -101,6 +115,7 @@ int main(int argc, char** argv) {
     double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     fprintf(stderr, "[vwifiaprx] done: %ld samples, %ld clocks, %.2f s, %.0f clocks/s, %ld words\n", total, clocks, s, 2.0 * total / s, nwords);
     top->final();
+    if (fcsi) { fwrite(cbuf.data(), 4, cbuf.size(), fcsi); fclose(fcsi); }
     fclose(fout); if (fdbg) fclose(fdbg); if (fev) fclose(fev); if (fcca) fclose(fcca); fclose(fin);
     return 0;
 }

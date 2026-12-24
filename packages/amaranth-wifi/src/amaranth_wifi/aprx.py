@@ -32,6 +32,21 @@ Commands (opcode 0x41 by default, WifiApRx(opcode=)): [23:20] field, [19:0] valu
        the frame is decoded); that is the price of not blanking the detector for a garbage L-SIG's LENGTH
        (aprx_fixed "candidate gate")
     In ap_ports mode fields 11 and 12 are ignored (the inputs gate_snr / gate_cfo come from ApMac).
+Channel-state reports (WifiApRx(csi=True); apcsi.py, APRX_NOTES "Channel-state reports"): the records of the former
+CSI receiver (WifiCsi), word for word in its format (fixed.record_words; model aprx_fixed.csi_words), built from
+this receiver's own LTF estimate, on csi_word/csi_valid/csi_ready, source 53 by default (csi_source). They are
+configured by their own opcode (csi_opcode, default 0x40) with the CSI receiver's fields:
+    0, 1, 2  NCO increment and power gate K, as fields 0-2 above (ignored in ap_ports mode, where the channel is
+             the access point's)
+    3  [0] enable (reset csi_en_reset), [3:1] channel label copied into each record (reset 1). Without ap_ports
+       the receiver runs only while this enable and field 3 [0] above are both set (a CSI host's enable holds the
+       receiver as before); with ap_ports it enables the reports only
+    4  record gate, SNR half [7:0] (reset 24 = 6 dB), 5 rate limiter [7:0] N, [12:8] log2 window (reset 16 per
+       2^20), 6 record gate, CFO half [7:0] (reset 49 = 125.44 kHz): fixed.gate_drop and fixed.Limiter
+Without ap_ports, fields 11/12 above reset to the access point's candidate gate (6 dB, 125.44 kHz) in csi mode.
+Between records a status record of seven kind-3 words (aprx_fixed.CSI_STAT_NAMES: [23:21] index, [15:0] counter):
+gated, limited, ovf, cand_drops, frames (L-SIG decodes), cfo_gated, full (records lost to a full report FIFO;
+reports never make the receiver wait).
 Words (valid/ready; the caller's priority chain decides when one goes) for every frame whose L-SIG passed:
     kind 0  [23:0] timestamp of the frame start (3 (t + i1 - 192) + base, `now` units)
     kind 1  [23:20] RATE nibble, [19:8] LENGTH, [6] HT (L-SIG at 6 Mbit/s followed by a QBPSK symbol), [5] clip in
@@ -111,11 +126,17 @@ def sat(v, lo, hi):
 
 
 class ApProc(wiring.Component):
-    def __init__(self, debug=False, out_depth=512, source=SRC):
+    def __init__(self, debug=False, out_depth=512, source=SRC, csi=False, csi_source=ax.CSI_SRC, csi_depth=512):
         self.debug = debug
         self.source = source
         self.out_depth = out_depth
-        super().__init__({
+        # csi: channel-state reports from this receiver's LTF estimate (apcsi.CsiReport, aprx_fixed.csi_words)
+        self.csi, self.csi_source, self.csi_depth = csi, csi_source, csi_depth
+        extra = {}
+        if csi:
+            extra = {"csi_word": Out(32), "csi_valid": Out(1), "csi_ready": In(1), "csi_en": In(1), "csi_chan": In(3),
+                     "csi_min_snr": In(8), "csi_max_cfo": In(8), "csi_lim_n": In(8), "csi_lim_w": In(5)}
+        super().__init__({**extra,
             "cand": In(CAND_W), "cand_valid": In(1), "cand_ready": Out(1), "cand_drops": In(16),
             "yn": In(IDX), "rn": In(IDX),
             "sb_raddr": Out(BUF), "sb_rdata": In(32), "rail_rdata": In(1),
@@ -239,6 +260,14 @@ class ApProc(wiring.Component):
         romr = romm.read_port()
         for p in (zw, xw, sw_, dw, hw_, ww, wtw, sow):
             m.d.comb += p.en.eq(0)
+        if self.csi:
+            from .apcsi import CsiReport, MSUM_W
+            m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source)
+            m.submodules.csib = csib = memory.Memory(shape=8, depth=32, init=[])   # PSDU bytes 0-23 of the frame
+            cbw = csib.write_port(); cbr = csib.read_port()
+            m.d.comb += [cbw.en.eq(0), cbr.addr.eq(csi.b_addr), csi.b_data.eq(cbr.data), csi.h_data.eq(hr.data),
+                         csi.go.eq(0)]
+            csi_exp = Signal(4); csi_msum = Signal(MSUM_W)
 
         # ============================================================ frame context
         t = Signal(IDX); c64r = Signal(signed(C64W)); c64i = Signal(signed(C64W))
@@ -327,6 +356,9 @@ class ApProc(wiring.Component):
                         with m.If(pi[:3] == 7):
                             bi = pi[3:15]
                             m.d.sync += bs_nb.eq(bs_nb + 1)
+                            if self.csi:
+                                with m.If(bi < 24):
+                                    m.d.comb += [cbw.addr.eq(bi[:5]), cbw.data.eq(nb_), cbw.en.eq(1)]
                             with m.If(bi == 0):
                                 m.d.sync += fc0.eq(nb_)
                             with m.If(bi == 1):
@@ -698,12 +730,20 @@ class ApProc(wiring.Component):
         with m.If(wp_rv):
             hrw = hr.data[0:HW].as_signed(); hiw = hr.data[HW:2 * HW].as_signed()
             m.d.sync += [wp_v2.eq(1), wp_u2.eq(wp_ud), wp_hr.eq(hrw >> eh), wp_hi.eq(hiw >> eh)]
+            if self.csi:
+                # mean |H| for the channel report: the CORDIC is idle during this pass (tag 0x30 is unused elsewhere;
+                # the symbol engine's first CORDIC input comes after a 64-sample fetch and the FFT)
+                m.d.comb += [cor.x_in.eq(hrw), cor.y_in.eq(hiw), cor.z_in.eq(0), cor.rotate.eq(0), cor.stb_in.eq(1),
+                             cor.tag_in.eq(0x30)]
         with m.Else():
             m.d.sync += wp_v2.eq(0)
         with m.If(wp_v2):
             m.d.sync += [wp_v3.eq(1), wp_u3.eq(wp_u2), sqw.eq(wp_hr * wp_hr + wp_hi * wp_hi)]
         with m.Else():
             m.d.sync += wp_v3.eq(0)
+        if self.csi:
+            with m.If(cor.stb & (cor.tag == 0x30)):
+                m.d.sync += csi_msum.eq(csi_msum + cor.x)
         with m.If(wp_v3):
             w_ = sqw >> 16
             m.d.comb += [wtw.addr.eq(wp_u3), wtw.data.eq(w_), wtw.en.eq(1)]
@@ -889,6 +929,8 @@ class ApProc(wiring.Component):
             with m.State("LP0"):
                 nbh = bitlen(m, hor, HW, "nbh")
                 m.d.sync += [eh.eq(Mux(nbh > 17, nbh - 17, 0)), lg_in.eq(s2)]
+                if self.csi:
+                    m.d.sync += csi_exp.eq(Mux(nbh > 11, nbh - 11, 0))
                 m.next = "LP1"
             with m.State("LP1"):
                 m.d.comb += lg_go.eq(1)
@@ -911,6 +953,8 @@ class ApProc(wiring.Component):
                 m.d.comb += q.eq((dl * SNR_K + (1 << 19)) >> 20)
                 m.d.sync += snr_q.eq(Mux(d2 == 0, 127, sat(q, -128, 127)))
                 m.d.sync += [wp_u.eq(0), wmax.eq(0), wp_cnt.eq(0)]
+                if self.csi:
+                    m.d.sync += csi_msum.eq(0)
                 m.next = "WP"
             with m.State("WP"):
                 dbg(DBG_SNR, snr_q.as_signed())
@@ -1094,6 +1138,11 @@ class ApProc(wiring.Component):
                     with m.Case(3):
                         m.d.comb += tok.eq(0)
                 ackr = fok & to_us & ~group & tok & (length >= 16)
+                if self.csi:
+                    m.d.comb += [csi.go.eq(1), csi.t_ltf.eq((t + t1)[:24]), csi.cfo20.eq(cfo20), csi.snr_q.eq(snr_q),
+                                 csi.nib.eq(nib), csi.length.eq(length), csi.ht.eq(ht), csi.clip_hdr.eq(clip_hdr),
+                                 csi.clip.eq(clip_acc), csi.csi_exp.eq(csi_exp), csi.msum.eq(csi_msum),
+                                 csi.fcs_ok.eq(fok), csi.ovf.eq(ovf_frame)]
                 emit(2, Cat(bs_nb, C(0, 2), Mux(to_us, slot, 0), ovf_frame, clip_acc, ht, trunc, group, ackr,
                             to_us, fok))
                 m.d.sync += [rx_end_r.eq(1), dphase.eq(0)]
@@ -1108,6 +1157,14 @@ class ApProc(wiring.Component):
                 with m.If(ovf_frame):
                     m.d.sync += ovf_cnt.eq(ovf_cnt + 1)
                 m.next = "IDLE"
+        if self.csi:
+            with m.If(csi.h_rd):                 # after EOF: the symbol engine and the WP pass are idle
+                m.d.comb += hr.addr.eq(csi.h_addr)
+            m.d.comb += [csi.en.eq(self.csi_en), csi.chan.eq(self.csi_chan), csi.min_snr.eq(self.csi_min_snr),
+                         csi.max_cfo.eq(self.csi_max_cfo), csi.lim_n.eq(self.csi_lim_n), csi.lim_w.eq(self.csi_lim_w),
+                         csi.ts_base.eq(self.ts_base), csi.stat_bit.eq(self.yn[ax.STAT_PERIOD_BITS]),
+                         csi.cnt_ovf.eq(ovf_cnt), csi.cnt_cand_drops.eq(self.cand_drops), csi.cnt_frames.eq(frames),
+                         self.csi_word.eq(csi.word), self.csi_valid.eq(csi.valid), csi.ready.eq(self.csi_ready)]
         return m
 
 
@@ -1115,9 +1172,18 @@ class WifiApRx(wiring.Component):
     """The AP receiver with its front end, buffers and command decoder (module docstring)."""
 
     def __init__(self, block=fx.FLOOR_BLOCK, nblk=fx.FLOOR_NBLK, debug=False, ap_ports=False, opcode=CMD_AP,
-                 source=SRC):
+                 source=SRC, csi=False, csi_opcode=ax.CSI_OPCODE, csi_source=ax.CSI_SRC, csi_en_reset=1):
         # opcode: the command words' [31:24] this receiver answers; source: the 6-bit tag in [31:26] of its words.
         self.opcode, self.source = opcode, source
+        # csi: channel-state reports (APRX_NOTES "Channel-state reports"): the former CSI receiver's records, built
+        # from this receiver's LTF estimate, on csi_word/csi_valid/csi_ready (source csi_source, default 53),
+        # configured by csi_opcode (default 0x40) with the CSI receiver's fields 3-6 (enable + label, record gate,
+        # rate limiter, CFO gate); without ap_ports fields 0-2 also set this receiver's NCO and power gate, and the
+        # receiver runs only while both enables (fields 3 [0] of opcode and of csi_opcode) are set, so a CSI host keeps
+        # working unchanged; with ap_ports fields 0-2 are ignored and csi_opcode's enable only gates the reports.
+        # csi_en_reset: that enable after reset (0 = held until the host enables it: a staged start-up).
+        # Off: the netlist is unchanged.
+        self.csi, self.csi_opcode, self.csi_source, self.csi_en_reset = csi, csi_opcode, csi_source, csi_en_reset
         # ap_ports (the access point, ap.py): the NCO increment, the SFO constant and the address table
         # are inputs (inc, sfo_k, addr, addr_ok; command fields 0, 1, 5, 7, 8, 9 are then ignored), and the shared
         # 20 MS/s stream comes out (y_i, y_q, y_stb: WifiFront's decimator output, for the DSSS receiver), with the
@@ -1129,6 +1195,8 @@ class WifiApRx(wiring.Component):
                      "gate_snr": In(8), "gate_cfo": In(8),
                      "y_i": Out(signed(16)), "y_q": Out(signed(16)), "y_stb": Out(1),
                      "rx_fc": Out(16), "rx_len": Out(12)}
+        if csi:
+            extra.update({"csi_word": Out(32), "csi_valid": Out(1), "csi_ready": In(1), "csi_enabled": Out(1)})
         super().__init__({**extra,
             "i_in": In(signed(12)), "q_in": In(signed(12)), "stb_in": In(1), "now": In(24), "gain": In(8),
             "cmd": In(32), "cmd_stb": In(1),
@@ -1143,7 +1211,12 @@ class WifiApRx(wiring.Component):
 
     def elaborate(self, platform):
         m = Module()
-        g_snr = Signal(8, init=ax.GATE_SNR_Q & 0xFF); g_cfo = Signal(8, init=ax.GATE_CFO_Q)
+        # the candidate gate (fields 11/12): off after reset, except for a receiver that is only there for its
+        # channel-state reports (csi without ap_ports), which starts with the access point's values (ApMac's reset)
+        # so that it reports the frames the access point's receiver would
+        solo = self.csi and not self.ap_ports
+        g_snr = Signal(8, init=(ax.AP_GATE_SNR_Q if solo else ax.GATE_SNR_Q) & 0xFF)
+        g_cfo = Signal(8, init=ax.AP_GATE_CFO_Q if solo else ax.GATE_CFO_Q)
         inc = Signal(32, init=ax.Cfg().inc); inc_lo = Signal(16); k = Signal(8, init=ax.FLOOR_K)
         en = Signal(init=1); thr = Signal(3, init=ax.THR_SH); acq = Signal(8, init=ax.ACQ_MIN & 0xFF)
         sfo = Signal(16, init=ax.SFO_K_CH1); ed_m = Signal(8); ed_e = Signal(6)
@@ -1180,24 +1253,56 @@ class WifiApRx(wiring.Component):
                     m.d.sync += g_snr.eq(v[:8])
                 with m.Case(12):
                     m.d.sync += g_cfo.eq(v[:8])
-        core = _Core(self.block, self.nblk, self.debug, self.source)
-        m.submodules.core = ResetInserter(~en)(core)
+        run = en
+        if self.csi:
+            # the CSI receiver's command fields (wifirx.py): reset values fixed.py's, label CHAN_DEFAULT
+            c_en = Signal(init=self.csi_en_reset); c_chan = Signal(3, init=1)
+            c_snr = Signal(8, init=fx.MIN_SNR_Q & 0xFF); c_cfo = Signal(8, init=fx.MAX_CFO_Q)
+            c_limn = Signal(8, init=fx.LIM_N); c_limw = Signal(5, init=fx.LIM_W)
+            with m.If(self.cmd_stb & (self.cmd[24:32] == self.csi_opcode)):
+                v = self.cmd[0:16]
+                with m.Switch(self.cmd[20:24]):
+                    if not self.ap_ports:
+                        with m.Case(0):
+                            m.d.sync += inc_lo.eq(v)
+                        with m.Case(1):
+                            m.d.sync += inc.eq(Cat(inc_lo, v))
+                        with m.Case(2):
+                            m.d.sync += k.eq(v[:8])
+                    with m.Case(3):
+                        m.d.sync += [c_en.eq(v[0]), c_chan.eq(v[1:4])]
+                    with m.Case(4):
+                        m.d.sync += c_snr.eq(v[:8])
+                    with m.Case(5):
+                        m.d.sync += [c_limn.eq(v[:8]), c_limw.eq(v[8:13])]
+                    with m.Case(6):
+                        m.d.sync += c_cfo.eq(v[:8])
+            if not self.ap_ports:
+                run = Signal()
+                m.d.comb += run.eq(en & c_en)
+        core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source)
+        m.submodules.core = ResetInserter(~run)(core)
+        if self.csi:
+            m.d.comb += [core.csi_en.eq(c_en), core.csi_chan.eq(c_chan), core.csi_min_snr.eq(c_snr),
+                         core.csi_max_cfo.eq(c_cfo), core.csi_lim_n.eq(c_limn), core.csi_lim_w.eq(c_limw),
+                         self.csi_word.eq(core.csi_word), self.csi_valid.eq(core.csi_valid & run),
+                         core.csi_ready.eq(self.csi_ready), self.csi_enabled.eq(c_en & run)]
         if self.ap_ports:
             inc, sfo, addr, addr_ok = self.inc, self.sfo_k, self.addr, self.addr_ok
             g_snr, g_cfo = self.gate_snr, self.gate_cfo
-            m.d.comb += [self.y_i.eq(core.y_i), self.y_q.eq(core.y_q), self.y_stb.eq(core.y_stb & en),
+            m.d.comb += [self.y_i.eq(core.y_i), self.y_q.eq(core.y_q), self.y_stb.eq(core.y_stb & run),
                          self.rx_fc.eq(core.rx_fc), self.rx_len.eq(core.rx_len)]
         m.d.comb += [
-            core.i_in.eq(self.i_in), core.q_in.eq(self.q_in), core.stb_in.eq(self.stb_in & en), core.now.eq(self.now),
+            core.i_in.eq(self.i_in), core.q_in.eq(self.q_in), core.stb_in.eq(self.stb_in & run), core.now.eq(self.now),
             core.inc.eq(inc), core.floor_k.eq(k), core.thr_sh.eq(thr), core.acq_min.eq(acq), core.sfo_k.eq(sfo),
             core.gain.eq(self.gain), core.addr.eq(addr), core.addr_ok.eq(addr_ok), core.stat_now.eq(stat_now),
             core.ed_m.eq(ed_m), core.ed_e.eq(ed_e), core.gate_snr.eq(g_snr), core.gate_cfo.eq(g_cfo),
             self.snr_gated.eq(core.snr_gated), self.cfo_gated.eq(core.cfo_gated),
-            self.word.eq(core.word), self.valid.eq(core.valid & en), core.ready.eq(self.ready),
-            self.rx_end.eq(core.rx_end & en), self.rx_fcs_ok.eq(core.rx_fcs_ok), self.rx_to_us.eq(core.rx_to_us),
+            self.word.eq(core.word), self.valid.eq(core.valid & run), core.ready.eq(self.ready),
+            self.rx_end.eq(core.rx_end & run), self.rx_fcs_ok.eq(core.rx_fcs_ok), self.rx_to_us.eq(core.rx_to_us),
             self.rx_ack_req.eq(core.rx_ack_req), self.rx_group.eq(core.rx_group), self.rx_ra.eq(core.rx_ra),
             self.rx_rate.eq(core.rx_rate), self.rx_end_ts.eq(core.rx_end_ts),
-            self.cca.eq(core.cca & en), self.cca_ed.eq(core.cca_ed & en), self.enabled.eq(en),
+            self.cca.eq(core.cca & run), self.cca_ed.eq(core.cca_ed & run), self.enabled.eq(run),
             self.frames.eq(core.frames), self.fcs_oks.eq(core.fcs_oks), self.cand_drops.eq(core.cand_drops),
             self.dbg_stb.eq(core.dbg_stb), self.dbg_code.eq(core.dbg_code), self.dbg_val.eq(core.dbg_val),
         ]
@@ -1205,8 +1310,13 @@ class WifiApRx(wiring.Component):
 
 
 class _Core(Elaboratable):
-    def __init__(self, block, nblk, debug, source=SRC):
+    def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC):
         self.block, self.nblk, self.debug, self.source = block, nblk, debug, source
+        self.csi, self.csi_source = csi, csi_source
+        if csi:
+            for n, w in (("csi_word", 32), ("csi_valid", 1), ("csi_ready", 1), ("csi_en", 1), ("csi_chan", 3),
+                         ("csi_min_snr", 8), ("csi_max_cfo", 8), ("csi_lim_n", 8), ("csi_lim_w", 5)):
+                setattr(self, n, Signal(w, name=n))
         for n, w in (("i_in", signed(12)), ("q_in", signed(12)), ("stb_in", 1), ("now", 24), ("inc", 32),
                      ("floor_k", 8), ("thr_sh", 3), ("acq_min", 8), ("sfo_k", 16), ("gain", 8), ("addr", 192),
                      ("addr_ok", 4), ("stat_now", 1), ("ed_m", 8), ("ed_e", 6), ("word", 32), ("valid", 1),
@@ -1221,7 +1331,14 @@ class _Core(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         m.submodules.front = fr = WifiFront(self.block, self.nblk, thr_port=True)
-        m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source)
+        if self.csi:
+            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, csi=True, csi_source=self.csi_source)
+            m.d.comb += [pr.csi_en.eq(self.csi_en), pr.csi_chan.eq(self.csi_chan), pr.csi_min_snr.eq(self.csi_min_snr),
+                         pr.csi_max_cfo.eq(self.csi_max_cfo), pr.csi_lim_n.eq(self.csi_lim_n),
+                         pr.csi_lim_w.eq(self.csi_lim_w), self.csi_word.eq(pr.csi_word),
+                         self.csi_valid.eq(pr.csi_valid), pr.csi_ready.eq(self.csi_ready)]
+        else:
+            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source)
         m.submodules.sb = sb = memory.Memory(shape=32, depth=BUFN, init=[])
         sbw = sb.write_port(); sbr = sb.read_port()
         m.submodules.rail = rl = memory.Memory(shape=1, depth=BUFN, init=[])

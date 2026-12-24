@@ -210,6 +210,146 @@ tuned reports more L-SIG passes: its parity-only check lets more noise through (
 `test_rtl_matches_model_on_air` runs the Verilated RTL over the first 0.3 s of a user-supplied recording
 (`AMARANTH_WIFI_AIR_DIR`, see `airrec.py`; on the recording above it gets the model's words exactly).
 
+## Channel-state reports (csi=True)
+
+`WifiApRx(csi=True)` also sends the records of the CSI receiver (`WifiCsi`, WIFI_NOTES.md "CSI record as packet
+words"), in the same word format, from this receiver's own LTF estimate. A design that wants both an access point
+and channel-state information needs one OFDM receiver instead of two.
+Files: `apcsi.py` (`CsiReport`), the model `aprx_fixed.csi_rec` / `csi_select` / `csi_words`, the comparison tool
+`apcsicmp.py`, the tests `test_apcsi.py`.
+
+### Where the estimate comes from
+
+ApProc already computes, for every candidate, what the CSI receiver reports:
+
+- **H**: the H RAM (64 x 46 bits) holds the FFT of LTF1 + LTF2 times the LTF sign, 23 bits per part. This is
+  fixed.py's H, same formula, same FFT, same scaling. The equaliser uses it shifted to 18 bits (`eh`).
+- **Exponent**: `csi_exp = max(0, nb - 11)` from the same OR-of-magnitudes bit count that gives `eh = max(0, nb - 17)`.
+  The record's 12-bit values are `H >> csi_exp`, read from the H RAM.
+- **SNR, CFO**: the same steps as fixed.py (log2 of S and D energies; 20 Hz CFO from the fine estimate).
+- **mean |H|**: the sum of the CORDIC magnitudes of the 52 values, as in fixed.py. It is computed in the |H18|^2 pass
+  (state WP), which reads the H RAM anyway. The CORDIC is idle during that pass: the symbol engine's first CORDIC
+  input comes after a 64-sample fetch and the FFT. So the magnitudes cost no clock on the acquisition path.
+
+What differs is the window the estimate is taken from, not the arithmetic:
+
+- LTF timing comes from the three-level correlation over positions 32-319. The CSI receiver uses a full-precision
+  correlation over 0-336.
+- The FFT window starts BACKOFF = 4 samples before the timing peak, against 3. So on the same frame the AP's
+  window is one sample earlier: H carries the linear phase of one sample (2 pi k / 64). The record's timestamp is
+  this receiver's own t_ltf, so the record stays self-consistent. On multipath channels the three-level peak can
+  move a few samples (on the air files: -5 to +3).
+- The common phase differs. Each receiver derotates from its own detection point, and the detectors differ
+  (|C|/P > 0.4 and K 20 here, 0.8 and K 52 there). The common phase was never meaningful in a CSI record.
+
+### The record, field by field
+
+| Word | CSI receiver (WifiCsi) | csi=True |
+|---|---|---|
+| 0 SOF | 3 t_ltf + base | the same, from this receiver's t_ltf (t + i1 − 4) |
+| 1 CFO, SNR | fine CFO 20 Hz, LTF SNR 0.25 dB | the same steps on this receiver's window |
+| 2 RATE, LENGTH | L-SIG | the same |
+| 2 format | legacy / HT (HT-SIG CRC good) / HE (L-SIG repeated) | 1 if the QBPSK test on symbol 1 says HT, else 0. No HE test |
+| 2 parity | 1 | 1 (L-SIG ok includes it) |
+| 2 clip, LTF | rail in [t_ltf − 32, t_ltf + 128) | rail in the LTF and L-SIG FFT windows (header word bit 5) |
+| 2 clip, frame | rail anywhere in [t, end) | rail in any FFT window fetched (EOF bit 17) |
+| 2 label | field 3 [3:1] | the same (csi_opcode field 3) |
+| 3 HT-SIG | MCS, CBW40, STBC, SGI, CRC ok | 0 (HT-SIG is not decoded) |
+| 4 exponent, training, mean | csi_exp, 2, mean log2 \|H\| | the same formulas |
+| 5-56 H | H >> csi_exp | the same, this receiver's H |
+| 57-64 PSDU 0-23 | FCS-good 6 and 9 Mbit/s frames | FCS-good frames at every legacy rate |
+| EOF | FCS ok, bytes present, nbytes (LENGTH if decoded, 6/9 only) | the same; nbytes = LENGTH for every legacy frame, 0 for HT |
+| status | 6 words (gated, limited, ovf, cand_drops, frames, cfo_gated) | 7 words: index 6 = `full`, records lost to a full report FIFO |
+
+The record gate (fields 4 and 6) and the rate limiter (field 5) are fixed.py's (`gate_drop`, `Limiter`), with the
+same command fields and reset values. A host decoder of the CSI receiver's records reads these unchanged. Old
+status decoders ignore index 6.
+
+The receiver's candidate gate (fields 11/12, tested before L-SIG) also applies. In the access point it resets to
+6 dB / 125.44 kHz (ApMac). `csi=True` without `ap_ports` resets it to the same values, so that a receiver kept only
+for its reports reports what the access point's would. Consequence: an FCS-good frame below 6 dB, which the CSI
+receiver's gate lets through, is never decoded here (one frame in 4 s of the gain-30 recording).
+
+### Commands (csi_opcode, 0x40 by default)
+
+The CSI receiver's fields, so a host written for it keeps working:
+
+- fields 0-2 (NCO, power gate K) set this receiver's NCO and K. With `ap_ports` they are ignored: the channel is the
+  access point's.
+- field 3: [0] enable, [3:1] label. Without `ap_ports` the receiver runs only while this enable and its own field 3
+  [0] are both set, so the host's enable holds the whole receiver, as before. With `ap_ports` it enables the
+  reports only. `csi_en_reset` gives its reset value; 0 means held for a staged start-up.
+- fields 4, 5, 6: record gate SNR half, rate limiter, record gate CFO half.
+
+### Scheduling: neither path waits
+
+- ApProc hands the frame to `CsiReport` with a one-clock `go` at its EOF state, after `rx_end`. The ACK decision and
+  the source-52 words never wait for a report. The `rx_end` strobes of a csi=True build equal those of a plain build
+  to the clock (`test_rtl_csi_matches_model`).
+- CsiReport latches the frame's fields, applies the gate and the limiter, and takes the log of the magnitude sum
+  (6 clocks). It then writes the record into its own 512-word FIFO (one RAMB18), one word per clock: about 75
+  clocks after `go`.
+- It reads the H RAM and a 32-byte RAM of the frame's first PSDU bytes (written by the bit sink). ApProc writes
+  them again only for the next frame: the H RAM at that frame's LTF, the bytes after its L-SIG. Before the H RAM
+  write come at least the next candidate's coarse CFO and nine correlation chunks (> 900 clocks). So the reads
+  always finish first.
+- A record starts only if the FIFO has room for 66 words. Otherwise it is dropped whole and counted (`full`), so a
+  stalled consumer never makes the receiver wait and never truncates a record. A status record (7 words, every 2^20
+  samples, between records) delays a record by at most 7 clocks.
+- `WifiAp(csi=True)` puts the reports on its word stream after the receiver's and ApMac's words.
+
+### Against the CSI receiver
+
+`python -m amaranth_wifi.apcsicmp`: both bit-exact models on the same samples (the RTL equals its model word for
+word: `test_rtl_csi_*`). Records are matched on t_ltf within ±6 samples. H is compared as the records carry it
+(12 bits << exponent): **aligned** removes the one-sample linear phase (from the two timestamps) and the common phase,
+**|H|** compares magnitudes. The NMSE figures are over matched records above 6 dB.
+
+| Samples | CSI records | reports | matched | L-SIG identical | t_ltf offset | aligned NMSE, median / worst | \|H\| NMSE, median / worst | SNR, CFO, worst difference |
+|---|---|---|---|---|---|---|---|---|
+| synthetic 25 dB (16 frames, all rates + HT, multipath) | 16 | 16 | 16 | 16 | −1 | −51.2 / −46.9 dB | −54.1 / −50.2 dB | 0.25 dB, 20 Hz |
+| synthetic 12 dB | 16 | 16 | 16 | 16 | −1 | −45.2 / −35.2 dB | −48.0 / −38.5 dB | 0.25 dB, 20 Hz |
+| synthetic 6 dB | 16 | 16 | 16 | 16 | −1 | −38.6 / −30.7 dB | −41.6 / −33.7 dB | 0.25 dB, 20 Hz |
+| air R1 (channel 1, gain 40, 2 s) | 76 | 103 | 76 | 76 | −5, −2, −1 | −46.5 / −35.0 dB | −49.2 / −38.5 dB | 1.0 dB, 660 Hz |
+| air R2 (channel 1, gain 30, 4 s) | 143 | 210 | 142 | 142 | −1, +2, +3 | −51.3 / −37.3 dB | −54.5 / −40.3 dB | 0.5 dB, 360 Hz |
+
+(The synthetic sets hit the default rate limiter, 16 records per 2^20 samples, in both receivers.) The residual
+after alignment is each estimate's own noise over the one sample the two windows do not share. It falls with SNR as
+the estimates' noise does and stays 20 dB or more below it. Mean |H| agrees within 3/256 (log2), the exponent within one.
+
+The records only one side has:
+
+- **R1.** Of the 27 reports the CSI receiver has no record for, 25 are FCS-good, mostly a 28-byte 6 Mbit/s frame at
+  6-7.5 dB, 80 µs before a strong ACK. The CSI receiver's detector misses them; its gate would have passed them.
+- **R2.** Of the 68 such reports, 63 are FCS-good. The one CSI record without a report is the 5 dB FCS-good frame
+  stopped by the candidate gate.
+- **Format.** On R1, 3 frames the CSI receiver calls HT (good HT-SIG CRC) fail the QBPSK test here and are reported
+  as legacy (FCS bad).
+- **FCS.** The reports carry PSDU bytes for every FCS-good legacy frame: 46 against 41 on R1 and 110 against 78 on R2,
+  where the CSI receiver decodes 6 and 9 Mbit/s only.
+- **Clip flags.** The definitions differ (table above). They agree on all 76 R1 frames and on 93 of 142 R2 frames:
+  R2 clips often, and the CSI receiver's frame flag scans the whole frame.
+
+### Cost
+
+Yosys 0.72 `synth_xilinx -flatten`, xc7 (LUT counts run high against Vivado; DSP and block RAM hold):
+
+| Design | LUT | FF | DSP48 | RAMB36 | RAMB18 | CARRY4 |
+|---|---|---|---|---|---|---|
+| `WifiApRx()` | 27577 | 18563 | 61 | 5 | 9 | 3835 |
+| `WifiApRx(csi=True)` | 28495 | 18934 | 61 | 5 | 10 | 3910 |
+| `WifiApRx(ap_ports=True)` (inside `WifiAp`) | 27687 | 18291 | 61 | 5 | 9 | 3835 |
+| `WifiApRx(ap_ports=True, csi=True)` | 28532 | 18662 | 61 | 5 | 10 | 3906 |
+| `WifiCsi()` (deprecated) | 21029 | 17579 | 91 | 14 | 7 | 2703 |
+
+- **Inside an access point:** the reports cost about 0.85k LUT, 0.37k FF and one RAMB18 (the 512-word FIFO).
+  The separate CSI receiver cost 21.0k LUT, 91 DSP and 14 RAMB36 + 7 RAMB18.
+- **CSI only:** `WifiApRx(csi=True)` alone costs 7.5k LUT and 1.4k FF more than `WifiCsi`, and 30 DSP and about
+  7.5 RAMB36-equivalents less. It is the larger receiver (all eight rates, an equaliser, a sample-clock tracker)
+  kept for one record per frame. A design that never wants the AP can keep using WifiCsi while 0.1 lasts.
+- `csi=False` netlists are unchanged: the RTLIL of `WifiApRx()`, `WifiApRx(ap_ports=True)` and `WifiAp()` is
+  byte-identical to before the option, src attributes stripped.
+
 ## Resources (Yosys synth_xilinx, xc7, not Vivado)
 
 WifiApRx at the default floor window, with its own WifiFront:
@@ -226,7 +366,8 @@ about 111k LUT (55 %), 301 DSP and 243 BRAM. That fits. The biggest parts are th
 correlation, pilots, rotation and phases), the decimator (5.8k cells, a duplicate of WifiCsi's) and the correlator
 lanes.
 
-The front end is not shared with WifiCsi; WifiApRx has its own WifiFront instance. `wififront.py` gained a
+The front end is not shared with WifiCsi; WifiApRx has its own WifiFront instance. (Since `csi=True` a design
+that wants both needs only this receiver: "Channel-state reports".) `wififront.py` gained a
 `thr_port=False` option (settable metric shift, P_48 out for energy detect). The default WifiFront netlist is byte
 for byte unchanged; this was checked by comparing RTLIL without src attributes. Sharing would save one NcoMix +
 DecimFir (~6k LUT, some DSP) when both receivers sit on the same channel. `ap.py` shares one front end between this
@@ -250,13 +391,20 @@ receiver and the DSSS receiver.
   - the address table through commands, checking the rx_end flags and rx_ra;
   - CCA edges;
   - 0.3 s of air (also marked `air`).
+- `pytest tests/test_apcsi.py` covers the channel-state reports. The fast tests check the record layout, the gate
+  and the limiter against fixed.py, and the model against the CSI receiver's model at 25 and 12 dB (offset,
+  SNR/CFO/mean bounds, aligned NMSE). The slow ones run the Verilated WifiApRx(csi=True) and check:
+  - report words equal to the model's, with source-52 words and rx_end strobes equal to a csi=False build;
+  - the gate, the limiter and the 7-word status record through commands;
+  - a stalled consumer (records dropped whole, counted as `full`) and the enable.
 
 ## Not done / open
 
 - Not built in Vivado. Timing at 120 MHz is unknown. The likely long paths are the CORDIC input muxes, the 32-lane
   correlator adders and the EOF MAC-rule logic.
 - The ACK engine is ApMac (`ap.py`), which consumes `rx_end` / `rx_ack_req` / `rx_ra` / `rx_end_ts`.
-- The detector runs on the CSI receiver's arithmetic; WifiCsi and WifiApRx each have their own WifiFront.
+- The detector runs on the CSI receiver's arithmetic. WifiCsi and WifiApRx each have their own WifiFront; with
+  `csi=True` WifiCsi is not needed.
 - The output FIFO holds 512 words, about a 1500-byte frame. A caller that stalls longer than that truncates frames
   (EOF bit 19). The design's word output must drain these words promptly.
 - One frame at a time. A candidate inside a frame being decoded is skipped (the model does the same, so the counts
@@ -266,7 +414,7 @@ receiver and the DSSS receiver.
 - Weak-signal behaviour on air with strong interferers: clipping is flagged (EOF bit 17, header bit 5) but not acted
   on.
 - DSSS (1 and 2 Mbit/s) is a separate receiver (DSSS_NOTES.md); CCK payloads are not received.
-- HT is detected only; there is no HT-SIG decode. HE frames look like legacy frames with a failing data decode
+- HT is detected only; there is no HT-SIG decode (so the channel-state reports carry no HT-SIG word). HE frames look like legacy frames with a failing data decode
   (RL-SIG is not tested).
 - The sensitivity figures come from the model (bit-exact with the RTL). The RTL has seen AWGN down to 8 dB in the
   word-match tests, not a full sweep.

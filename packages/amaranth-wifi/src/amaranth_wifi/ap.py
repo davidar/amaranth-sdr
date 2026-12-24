@@ -43,6 +43,8 @@ Commands (32-bit command words, [31:24] opcode; the opcodes are constructor para
         timestamp; OFDM only: beacons and probe responses), [18] timed (not before TSF[31:0] >= T), [19] no CSMA
      1  [7:0] tag (comes back in the result)     2  T [19:0]      3  T [31:20] in [11:0]
      15 commit: the frame enters the queue (two buffers of 3072 octets; a third frame is refused)
+With WifiAp(csi=True) the OFDM receiver's channel-state reports (source 53, opcode 0x40: aprx.py, APRX_NOTES
+"Channel-state reports") follow on the same word stream, after the receiver's and ApMac's words.
 Words, source 50 (SRC_WAP; source 52 stays the OFDM receiver's frame words, aprx.py):
   DSSS frame: kind 0 start (`now` at the PLCP's end of the SFD window), kind 1 header [23:22] rate (0 1, 1 2, 2 5.5,
   3 11 Mbit/s), [21] short, [20] CCK, [19:8] PSDU octets, [7:0] power (log2 of |y| x 8), kind 1 octets (three per word,
@@ -610,16 +612,21 @@ class ApMac(wiring.Component):
 
 
 class WifiAp(wiring.Component):
-    """WifiApRx + DsssRx (one front end) + WifiTx + DsssTx + ApMac. Ports in one 120 MHz domain:
+    """WifiApRx + DsssRx (one front end) + WifiTx + DsssTx + ApMac (+ the receiver's channel-state reports with
+    csi=True). Ports in one 120 MHz domain:
     i_in/q_in/stb_in (60 MS/s, registered), now, cmd/cmd_stb (default opcodes 0x41 for the OFDM receiver's detector,
     0x45-0x47 here), ext_busy (another transmitter of the host design), tx_any (its tx_active), TX arbiter handshakes, o_i/o_q/tx_active
     (the DAC while tx_active), word/valid/ready (default sources 52 and 50, the OFDM receiver's words first)."""
 
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, rx_opcode=None, rx_source=None,
-                 opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP):
+                 opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, csi=False, csi_opcode=None,
+                 csi_source=None, csi_en_reset=1):
         # rx_opcode / rx_source: the OFDM receiver's (WifiApRx defaults when None); opcodes / source: ApMac's.
+        # csi: the OFDM receiver's channel-state reports (WifiApRx(csi=True); csi_opcode / csi_source: its defaults
+        # 0x40 / 53 when None), on the word stream after the receiver's and ApMac's words. Off: netlist unchanged.
         self.d_ofdm, self.d_dsss, self.status_log2 = d_ofdm, d_dsss, status_log2
         self.rx_opcode, self.rx_source, self.opcodes, self.source = rx_opcode, rx_source, tuple(opcodes), source
+        self.csi, self.csi_opcode, self.csi_source, self.csi_en_reset = csi, csi_opcode, csi_source, csi_en_reset
         super().__init__({
             "i_in": In(signed(12)), "q_in": In(signed(12)), "stb_in": In(1), "now": In(24),
             "cmd": In(32), "cmd_stb": In(1), "ext_busy": In(1), "tx_any": In(1),
@@ -637,6 +644,9 @@ class WifiAp(wiring.Component):
         from .dssstx import DsssTx
         m = Module()
         rkw = {k: v for k, v in (("opcode", self.rx_opcode), ("source", self.rx_source)) if v is not None}
+        if self.csi:
+            rkw.update({k: v for k, v in (("csi_opcode", self.csi_opcode), ("csi_source", self.csi_source))
+                        if v is not None}, csi=True, csi_en_reset=self.csi_en_reset)
         m.submodules.rx = rx = WifiApRx(ap_ports=True, **rkw)
         dsss_off = Signal()
         m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx())
@@ -693,7 +703,12 @@ class WifiAp(wiring.Component):
                      self.tx_active.eq(otx.tx_active | dtx.tx_active)]
         # words: the OFDM receiver's (its FIFO truncates if starved) before ApMac's
         m.d.comb += [rx.ready.eq(self.ready), mac.ready.eq(self.ready & ~rx.valid)]
-        m.d.comb += [self.valid.eq(rx.valid | mac.valid), self.word.eq(Mux(rx.valid, rx.word, mac.word))]
+        if self.csi:                     # ... and the channel-state reports last (their FIFO drops whole records)
+            m.d.comb += [rx.csi_ready.eq(self.ready & ~rx.valid & ~mac.valid),
+                         self.valid.eq(rx.valid | mac.valid | rx.csi_valid),
+                         self.word.eq(Mux(rx.valid, rx.word, Mux(mac.valid, mac.word, rx.csi_word)))]
+        else:
+            m.d.comb += [self.valid.eq(rx.valid | mac.valid), self.word.eq(Mux(rx.valid, rx.word, mac.word))]
         return m
 
 

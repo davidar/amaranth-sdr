@@ -24,6 +24,11 @@ Differences from fixed.py (the CSI receiver), each because of latency or sensiti
   * an acquisition gate: a candidate whose LTF SNR is below acq_min (reset 4 = 1 dB) is dropped before L-SIG, so that
     noise rarely produces an L-SIG that passes parity and blinds the receiver for its LENGTH.
 
+Channel-state reports (WifiApRx(csi=True), APRX_NOTES "Channel-state reports"): every frame whose L-SIG passed
+yields the record of the former CSI receiver (fixed.record_words, source 53 by default) built from this receiver's
+own LTF estimate H, through fixed.py's record gate and rate limiter (csi_select, csi_words). What differs from the
+CSI receiver's record is listed at csi_rec.
+
 Units are fixed.py's: 32-bit phase, y = 8 x ADC at 20 MS/s, index m of y = input sample 3m from reset.
 """
 from __future__ import annotations
@@ -200,6 +205,10 @@ class Frame:
     ack_req: bool = False
     ra: bytes = b""
     soft: list = field(default_factory=list)
+    t_ltf: int = 0                   # FFT window start of LTF1 (t + i1 - BACKOFF): the channel report's time
+    H: np.ndarray | None = None      # LTF estimate (52, 2): FFT of LTF1 + LTF2 times the LTF sign, 23-bit
+    csi_exp: int = 0                 # report exponent: the 52 values >> csi_exp fit 12 bits
+    mean_log: int = 0                # log2 of the mean CORDIC magnitude of H, 8.8 (fixed.Rec.mean_log)
     dbg: dict = field(default_factory=dict)
 
     @property
@@ -369,6 +378,11 @@ class Processor:
             r.snr_q = fx.sat((dl * 12330 + (1 << 19)) >> 20, 8)
         r.rssi = min(0xFFFF, fx.log2_fix(s2) >> 2)
         nb = max(max(fx.nbits_signed(v) for v in Hr), max(fx.nbits_signed(v) for v in Hi))
+        r.t_ltf = t + t1
+        r.H = np.stack([Hr, Hi], 1)
+        r.csi_exp = max(0, nb - 11)
+        msum = int(cordic_vec(Hr, Hi, 0, False)[0].sum())
+        r.mean_log = max(0, min(0xFFFF, (fx.log2_fix(msum) >> 2) - fx.MEANLOG_OFF)) if msum > 0 else 0
         eh = max(0, nb - (fx.H18 - 1))
         h18r, h18i = Hr >> eh, Hi >> eh
         w = (h18r * h18r + h18i * h18i) >> 16
@@ -588,3 +602,60 @@ def status_words(counts):
 def status_index(payload):
     """Index into STAT_NAMES of a kind-3 status word's 24-bit payload."""
     return ((payload >> 21) & 7) | (8 if payload & (1 << 20) else 0)
+
+
+# ------------------------------------------------------------------------------------------------- channel-state reports
+CSI_SRC = fx.SRC_WIFI                 # default 6-bit source of the reports (WifiApRx(csi_source=)), the CSI receiver's
+CSI_OPCODE = 0x40                     # default opcode of their configuration (WifiApRx(csi_opcode=)), the CSI receiver's
+CSI_STAT_NAMES = fx.STAT_NAMES + ("full",)    # index 6: records lost to a full report FIFO (the receiver never waits)
+CSI_MAX_WORDS = 66                    # longest record: 57 words + 8 PSDU words + EOF
+
+
+def csi_rec(r: Frame) -> fx.Rec:
+    """The CSI receiver's record (fixed.Rec) of a frame whose L-SIG passed, from this receiver's arithmetic.
+
+    Same fields, same word format; where the values come from differs:
+      * t_ltf is this receiver's LTF1 window (i1 from the three-level correlation, BACKOFF 4); H is the FFT of that
+        window, so H and the SOF timestamp agree with each other exactly as in the CSI receiver;
+      * H, csi_exp, mean_log, SNR and CFO use fixed.py's formulas on that window (bit for bit the same steps);
+      * format is 1 (HT) when the QBPSK test on symbol 1 says HT, else 0 (legacy): there is no HE test and no HT-SIG
+        decode, so word 3 is always 0 (fixed.py: format 1 needs a good HT-SIG CRC; 2 = HE);
+      * clipped_ltf is the rail flag of the LTF and L-SIG FFT windows (header bit 5 of the frame words), clipped
+        that of every FFT window fetched (EOF bit 17), where fixed.py scans [t_ltf - 32, t_ltf + 128) and the whole
+        frame;
+      * every rate is decoded, so PSDU bytes 0-23 come with every FCS-good legacy frame (fixed.py: 6 and 9 Mbit/s
+        only) and nbytes is LENGTH for every legacy frame (0 for HT)."""
+    rec = fx.Rec(t=r.t, t_ltf=r.t_ltf, i1=r.i1, inc=r.inc, cfo20=r.cfo20, snr_q=r.snr_q, rate=r.rate, length=r.length,
+                 parity_ok=True, sig_ok=True, fmt="ht" if r.ht else "legacy", ht=None, H=r.H, csi_exp=r.csi_exp,
+                 mean_log=r.mean_log, clipped_ltf=r.clip_hdr, clipped=r.clip,
+                 psdu=None if r.ht else r.psdu, fcs_ok=r.fcs_ok, nbytes=0 if r.ht else r.length)
+    return rec
+
+
+def csi_select(frames, min_snr=fx.MIN_SNR_Q, max_cfo=fx.MAX_CFO_Q, lim_n=fx.LIM_N, lim_w=fx.LIM_W):
+    """fixed.Rec for every frame whose L-SIG passed, through fixed.py's record gate and rate limiter (`emit`, `drop`
+    as in fixed.receiver)."""
+    lim = fx.Limiter(lim_n, lim_w)
+    out = []
+    for r in frames:
+        if not r.emit:
+            continue
+        rec = csi_rec(r)
+        rec.drop = fx.gate_drop(rec, min_snr, max_cfo)
+        if not rec.drop and not lim.take(rec.t_ltf):
+            rec.drop = "limit"
+        rec.emit = not rec.drop
+        out.append(rec)
+    return out
+
+
+def csi_words(frames, chan=0, ts_base=0, source=CSI_SRC, **gate):
+    """The report words WifiApRx(csi=True) sends for `frames` (status records excluded, as fixed.emitted_words)."""
+    tag = (source & 0x3F) << 26
+    return [(w & 0x03FFFFFF) | tag for rec in csi_select(frames, **gate) if rec.emit
+            for w in fx.record_words(rec, chan=chan, ts_base=ts_base)]
+
+
+def csi_status_words(counts, source=CSI_SRC):
+    """A report status record: one kind-3 word per CSI_STAT_NAMES counter ([23:21] index, [15:0] counter)."""
+    return [(source << 26) | (3 << 24) | (k << 21) | (counts.get(n, 0) & 0xFFFF) for k, n in enumerate(CSI_STAT_NAMES)]
