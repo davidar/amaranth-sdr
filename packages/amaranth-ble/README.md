@@ -88,7 +88,7 @@ The configuration inputs are registered inside (one clock of delay) and meant to
 example to follow a connection: program its access address, CRCInit and channel index, and the next packet on that
 channel is decoded with them. The thresholds trade sensitivity for noise triggers (see the limitations).
 
-### `GuardedBleRx(aux_only=True)`
+### `GuardedBleRx(aux_only=True, aux_ext=None)`
 
 `BleRx`'s ports plus:
 
@@ -97,18 +97,23 @@ channel is decoded with them. The thresholds trade sensitivity for noise trigger
 | `adv` | in | 1 | reset 1: an advertising channel (37-39): length checked against the PDU type's legal range |
 | `max_len` | in | 8 | reset 251: data channels: longest legal PDU payload (255 = no check) |
 | `aborted` | out | 1 | with `eof`: the frame was cut by a rule (`crc_ok` is 0) |
-| `aborted_type` | out | 1 | with `eof`: cut by the type rule |
+| `aborted_type` | out | 1 | with `eof`: cut by the type rule or the extended-header rule |
 
 With `aux_only`, a data channel (`adv` low) whose access address was the advertising one at sync accepts only
-the secondary advertising channel's PDU types (3, 5, 7, 8) and cuts anything else at the first header byte. The
+the secondary advertising channel's PDU types (3, 5, 7, 8) and cuts anything else at the first header byte. With
+`aux_ext` (`None` = follow `aux_only`, so on by default), the same channels also check the extended header of types
+7 and 8 the way a receiving link layer does before parsing it: a length of 0, an Extended Header Length beyond the
+payload, or flags naming more fields than that length cut the frame after the octet that shows it (octet 1, 2 or
+3), reported as a type abort. `aux_ext=False` builds exactly the receiver of the earlier versions. The
 rules and their sources (Core Specification Vol 6 Part B 2.3) are in `guard.py`'s docstring. An abort is an
 ordinary end of frame with a bad CRC, so a consumer that ignores `aborted` still sees every frame end.
 
-### `BleRxBank(m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True)`
+### `BleRxBank(m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True, aux_ext=None)`
 
 Folded receiver for a channel bank's bus (`docs/FOLD_NOTES.md`): one datapath, one (bin, sample) per clock, the
 per-bin state of a `BleRx` in RAM (`amaranth_dsp.fold`). Per bin it produces exactly the events of a
-`GuardedBleRx` (`guard=False`: a `BleRx`) on that bin's strobe, in the same clocks.
+`GuardedBleRx` (`guard=False`: a `BleRx`) on that bin's strobe, in the same clocks. `aux_ext` as in
+`GuardedBleRx` (it adds the 6-bit Extended Header Length to the per-bin link state: `link_layout`).
 
 | Port | Dir | Width | |
 |---|---|---|---|

@@ -67,7 +67,7 @@ from amaranth_dsp.logenc import log_encode
 
 from .model import CORDIC_ITERS, CORDIC_ATAN
 from .rx import AA_ADV
-from .guard import DATA_MAX_DEFAULT, adv_len_expr, aux_type_expr
+from .guard import DATA_MAX_DEFAULT, adv_len_expr, aux_type_expr, ext_hdr_need_expr
 
 FRONT = data.StructLayout({"h0": 16, "h1": 16, "h2": 16, "h3": 16, "ema": signed(22), "sph": 2})
 LINK = data.StructLayout({
@@ -75,6 +75,9 @@ LINK = data.StructLayout({
     "dc": signed(13), "tgt_ph": 2, "wl": 7, "crc": 24, "sr": 8, "bitcnt": 3, "bytecnt": 9, "length": 8,
     "in_crc": 1, "crc_cnt": 5, "mism": 1, "hdr0": 8, "on_adv": 1, "pend_sof": 1, "rssi": 8,
 })
+# with the extended-header rule (aux_ext): the Extended Header Length kept from octet 2 to octet 3, at the end so
+# every other field keeps its offset
+LINK_EXT = data.StructLayout({**{name: f.shape for name, f in LINK}, "ehl": 6})
 LATENCY = 28          # clocks from a sample on the bus to its stb / eof on the outputs (sof: one sample later)
 TAPS = 40
 
@@ -95,13 +98,19 @@ class BleRxBank(wiring.Component):
     hmax, cp_min, caa_min: BleRx's detector thresholds
     guard:      header guard (guard.py) on; off = BleRx exactly (no aborts)
     aux_only:   with guard, the type rule for data channels on the advertising access address
+    aux_ext:    with aux_only, the extended-header rule on the same channels (guard.py); None = follow aux_only.
+                Off: the netlist this class built before the option existed. On, the link state is LINK_EXT
+                (`link_layout`), six bits wider.
     """
 
-    def __init__(self, m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True):
+    def __init__(self, m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True, aux_ext=None):
         assert m >= 3, "the per-bin state is read and written 2 clocks apart: a bin may come back after 3 clocks"
+        aux_ext = bool(guard and aux_only) if aux_ext is None else bool(aux_ext)
+        assert not (aux_ext and not (guard and aux_only)), "aux_ext needs guard and aux_only"
         self.m = m
         self.hmax, self.cp_min, self.caa_min = hmax, cp_min, caa_min
-        self.guard, self.aux_only = guard, aux_only
+        self.guard, self.aux_only, self.aux_ext = guard, aux_only, aux_ext
+        self.link_layout = LINK_EXT if aux_ext else LINK
         self.latency = LATENCY
         super().__init__({
             "i_in": In(signed(16)), "q_in": In(signed(16)), "stb_in": In(1), "bin_in": In(range(m)),
@@ -259,12 +268,13 @@ class BleRxBank(wiring.Component):
         rssi22 = _delay(m, rssi15, 7, "rssi")
 
         # ---------------------------------------------------------------- 5. link state (clocks 22-24)
-        m.submodules.link = lk = BinState(LINK, M, init={"searching": 1}, name="link")
+        L = self.link_layout
+        m.submodules.link = lk = BinState(L, M, init={"searching": 1}, name="link")
         check_schedule(22, 24, 3)
         m.d.comb += [lk.rd_bin.eq(b[22]), self.cfg_bin.eq(b[23])]
         c = lk.rd                                             # during clock 23
         # clock 23: the comparisons, registered with the state
-        cur = Signal(LINK)
+        cur = Signal(L)
         gt = Signal(); braw = Signal(); phm = Signal(); lenhit = Signal()
         ok24 = _delay(m, ok22, 2, "ok"); metric24 = _delay(m, metric22, 2, "metric"); d24 = _delay(m, d22, 2, "d")
         s23 = _delay(m, s22, 1, "s"); ph23 = _delay(m, ph22, 1, "ph")
@@ -276,7 +286,7 @@ class BleRxBank(wiring.Component):
         m.d.sync += [ci24.eq(self.crc_init), chn24.eq(self.channel_index), adv24.eq(self.adv), maxl.eq(self.max_len)]
 
         # clock 24: one BleRx sample for bin b[24]
-        nxt = Signal(LINK)
+        nxt = Signal(L)
         m.d.comb += nxt.eq(cur)
         o_sof = Signal(); o_stb = Signal(); o_eof = Signal(); o_data = Signal(8); o_ok = Signal()
         o_ab = Signal(); o_abt = Signal()
@@ -285,7 +295,7 @@ class BleRxBank(wiring.Component):
         wl_init = Cat(Const(1, 1), chn24[5], chn24[4], chn24[3], chn24[2], chn24[1], chn24[0])
         crc_init_rev = Cat(*[ci24[23 - n] for n in range(24)])
         with m.If(h[24]):
-            m.d.comb += nxt.eq(LINK.const({"searching": 1}))
+            m.d.comb += nxt.eq(L.const({"searching": 1}))
         with m.Elif(cur.searching):
             upd = ok24 & gt
             with m.If(~cur.cand):
@@ -331,6 +341,17 @@ class BleRxBank(wiring.Component):
                         if self.aux_only:
                             t_bad = (cur.bytecnt == 0) & cur.on_adv & ~adv24 & ~aux_type_expr(m, byte)
                         l_bad = (cur.bytecnt == 1) & ~len_ok
+                        if self.aux_ext:
+                            # extended-header rule: octet 1 = length, octet 2 = AdvMode | Extended Header Length,
+                            # octet 3 = flags (hdr0 and length are already in the state by then)
+                            with m.If(cur.bytecnt == 2):
+                                m.d.comb += nxt.ehl.eq(byte[0:6])
+                            is_ext = cur.on_adv & ~adv24 & ((cur.hdr0[0:4] == 7) | (cur.hdr0[0:4] == 8))
+                            e_bad = is_ext & (((cur.bytecnt == 1) & (byte == 0))
+                                              | ((cur.bytecnt == 2) & (byte[0:6] > cur.length - 1))
+                                              | ((cur.bytecnt == 3) & (cur.ehl != 0)
+                                                 & (ext_hdr_need_expr(byte) > cur.ehl)))
+                            t_bad = t_bad | e_bad
                         with m.If(t_bad | l_bad):
                             m.d.comb += [nxt.searching.eq(1), nxt.cand.eq(0), o_ab.eq(1), o_abt.eq(t_bad)]
             with m.Else():

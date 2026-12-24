@@ -20,6 +20,18 @@ Rules (Core 5.4 Vol 6 Part B 2.3; header byte 0 = PDU type [3:0], byte 1 = lengt
     AUX_CHAIN_IND 7, AUX_CONNECT_RSP 8. Any other type aborts after the first header byte (the legacy types are
     primary-channel only, 9-15 are reserved). A channel following a connection or a periodic train (its own access
     address) never has this rule. Whether the channel is on the advertising access address is taken at sync.
+  the same channels (`aux_ext`, with `aux_only`), PDU types 7 and 8 (AUX_ADV_IND / AUX_SCAN_RSP / AUX_CHAIN_IND,
+    AUX_CONNECT_RSP), which carry the Common Extended Advertising Payload (Vol 6 Part B 2.3.4): byte 2 = AdvMode
+    [7:6] | Extended Header Length [5:0], byte 3 = Extended Header Flags when that length is not 0, then the fields
+    the flags name (AdvA 6, TargetA 6, CTEInfo 1, ADI 2, AuxPtr 3, SyncInfo 18, TxPower 1 octets, flag bits 0-6).
+    The checks are the ones a receiving link layer makes before it parses the header (Apache NimBLE's
+    ble_ll_scan_aux_ext_hdr_valid and the zero-length test before it):
+      length 0                                                   -> abort after the length byte (byte 1)
+      Extended Header Length > length - 1                        -> abort after byte 2
+      Extended Header Length not 0 and 1 + the flagged fields' sizes > Extended Header Length
+                                                                 -> abort after byte 3 (the flags byte)
+    Flag bit 7 (reserved) and AdvMode 0b11 are not checked. Types 3 and 5 have the legacy SCAN_REQ / CONNECT_IND
+    layouts and no extended header: no check. A cut is reported as a type abort (`aborted_type`).
 
 An abort ends the frame early: the header bytes received so far, then an end of frame with crc_ok 0 and
 `aborted` set (`aborted_type` too for the type rule). Consumers see an ordinary end of frame with a bad CRC, so none
@@ -36,6 +48,9 @@ from .rx import BleRx, AA_ADV
 ADV_INDICES = (37, 38, 39)
 DATA_MAX_DEFAULT = 251
 AUX_TYPES = (3, 5, 7, 8)
+EXT_TYPES = (7, 8)              # the AUX types that carry the Common Extended Advertising Payload
+# Extended Header field sizes in flag-bit order 0..6: AdvA, TargetA, CTEInfo, ADI, AuxPtr, SyncInfo, TxPower (octets)
+EXT_FIELD_SIZES = (6, 6, 1, 2, 3, 18, 1)
 # advertising PDU type -> (min, max) length; types not listed abort
 ADV_LEN = {0: (6, 37), 2: (6, 37), 4: (6, 37), 6: (6, 37), 1: (12, 12), 3: (12, 12), 5: (34, 34), 7: (1, 64)}
 
@@ -49,9 +64,55 @@ def aux_type_ok(pdu_type):
     return (pdu_type & 0xF) in AUX_TYPES
 
 
-def adv_len_expr(m, hdr0, length):
+def ext_hdr_need(flags):
+    """Octets the Extended Header Flags byte says the extended header holds (the flags byte included)."""
+    return 1 + sum(n for b, n in enumerate(EXT_FIELD_SIZES) if flags >> b & 1)
+
+
+def aux_ext_ok(pdu):
+    """The extended-header rule (`aux_ext`) on a PDU, header octets first: (True, None) or (False, k) with k the
+    index of the octet after which the receiver aborts. Types other than 7 and 8 always pass; octets missing from
+    `pdu` count as not yet received."""
+    if len(pdu) < 2 or (pdu[0] & 0xF) not in EXT_TYPES:
+        return True, None
+    length = pdu[1]
+    if length == 0:
+        return False, 1
+    if len(pdu) < 3:
+        return True, None
+    eh = pdu[2] & 0x3F
+    if eh > length - 1:
+        return False, 2
+    if eh == 0 or len(pdu) < 4:
+        return True, None
+    return (True, None) if ext_hdr_need(pdu[3]) <= eh else (False, 3)
+
+
+def ext_hdr_need_expr(f):
+    """Amaranth: ext_hdr_need of the flags byte `f`, as an expression (at most 38: fits 6 bits)."""
+    return (1 + Mux(f[0], 6, 0) + Mux(f[1], 6, 0) + f[2] + Mux(f[3], 2, 0) + Mux(f[4], 3, 0)
+            + Mux(f[5], 18, 0) + f[6])
+
+
+def aux_ext_bad_expr(m, stb, idx, data, is_ext):
+    """Amaranth, for a receiver that counts the PDU octets it emits (`idx` = octets before this one, saturating at 4
+    or more): 1 in the clock of the octet after which the extended-header rule aborts. `is_ext`: the rule applies to
+    this frame (an AUX channel on the advertising access address, header type 7 or 8; only read from octet 1 on).
+    Keeps the length and the Extended Header Length in two registers of its own."""
+    plen = Signal(8); ehl = Signal(6); need = Signal(6)
+    with m.If(stb & (idx == 1)):
+        m.d.sync += plen.eq(data)
+    with m.If(stb & (idx == 2)):
+        m.d.sync += ehl.eq(data[0:6])
+    m.d.comb += need.eq(ext_hdr_need_expr(data))
+    return stb & is_ext & (((idx == 1) & (data == 0))
+                           | ((idx == 2) & (data[0:6] > plen - 1))
+                           | ((idx == 3) & (ehl != 0) & (need > ehl)))
+
+
+def adv_len_expr(m, hdr0, length, name="ok"):
     """Amaranth: 1 when `length` is legal for advertising PDU type hdr0[3:0]."""
-    ok = Signal()
+    ok = Signal(name=name)
     with m.Switch(hdr0[0:4]):
         for t, (lo, hi) in ADV_LEN.items():
             with m.Case(t):
@@ -59,8 +120,9 @@ def adv_len_expr(m, hdr0, length):
     return ok
 
 
-def aux_type_expr(m, byte0):
-    ok = Signal()
+def aux_type_expr(m, byte0, name="ok"):
+    """Amaranth: 1 when byte0[3:0] is one of the AUX PDU types."""
+    ok = Signal(name=name)
     with m.Switch(byte0[0:4]):
         with m.Case(*AUX_TYPES):
             m.d.comb += ok.eq(1)
@@ -69,10 +131,16 @@ def aux_type_expr(m, byte0):
 
 class GuardedBleRx(wiring.Component):
     """BleRx plus the header rules. Extra ports: `adv` in (1 = advertising-channel rule, else the data rule),
-    `max_len` in, `aborted` / `aborted_type` out (one-clock pulses with eof, one clock after the header byte)."""
+    `max_len` in, `aborted` / `aborted_type` out (one-clock pulses with eof, one clock after the header byte).
 
-    def __init__(self, aux_only=True, **rx_kw):
-        self.aux_only = aux_only
+    aux_only: the type rule on data channels on the advertising access address. aux_ext: the extended-header rule
+    on the same channels (needs aux_only); None = follow aux_only. aux_ext=False builds exactly the receiver this
+    class built before the option existed."""
+
+    def __init__(self, aux_only=True, aux_ext=None, **rx_kw):
+        aux_ext = bool(aux_only) if aux_ext is None else bool(aux_ext)
+        assert not (aux_ext and not aux_only), "the extended-header rule rides on the type rule (aux_only)"
+        self.aux_only, self.aux_ext = aux_only, aux_ext
         self.rx = BleRx(**rx_kw)
         super().__init__({
             "i_in": In(signed(16)), "q_in": In(signed(16)), "stb_in": In(1),
@@ -89,12 +157,13 @@ class GuardedBleRx(wiring.Component):
         m.d.comb += [rx.abort.eq(abort), rx.i_in.eq(self.i_in), rx.q_in.eq(self.q_in), rx.stb_in.eq(self.stb_in),
                      rx.access_address.eq(self.access_address), rx.channel_index.eq(self.channel_index),
                      rx.crc_init.eq(self.crc_init)]
-        idx = Signal(2); hdr0 = Signal(8); on_adv = Signal(init=1)
+        top = 4 if self.aux_ext else 2       # the extended-header rule looks at octets 2 and 3 too
+        idx = Signal(range(top + 1)); hdr0 = Signal(8); on_adv = Signal(init=1)
         maxl = Signal(8, init=DATA_MAX_DEFAULT); adv = Signal(init=1)
         m.d.sync += [maxl.eq(self.max_len), adv.eq(self.adv)]
         with m.If(rx.sof):
             m.d.sync += [idx.eq(0), on_adv.eq(self.access_address == AA_ADV)]
-        with m.Elif(rx.stb & (idx != 2)):
+        with m.Elif(rx.stb & (idx != top)):
             m.d.sync += idx.eq(idx + 1)
             with m.If(idx == 0):
                 m.d.sync += hdr0.eq(rx.data)
@@ -102,6 +171,10 @@ class GuardedBleRx(wiring.Component):
         t_bad = Const(0, 1)
         if self.aux_only:
             t_bad = rx.stb & (idx == 0) & on_adv & ~adv & ~aux_type_expr(m, rx.data)
+        if self.aux_ext:
+            is_ext = Signal()
+            m.d.comb += is_ext.eq(on_adv & ~adv & ((hdr0[0:4] == 7) | (hdr0[0:4] == 8)))
+            t_bad = t_bad | aux_ext_bad_expr(m, rx.stb, idx, rx.data, is_ext)
         m.d.sync += [abort.eq((rx.stb & (idx == 1) & ~ok) | t_bad), t_abort.eq(t_bad)]
         m.d.comb += [self.sof.eq(rx.sof), self.stb.eq(rx.stb), self.data.eq(rx.data), self.rssi.eq(rx.rssi),
                      self.eof.eq(rx.eof | abort), self.crc_ok.eq(rx.crc_ok & ~abort),

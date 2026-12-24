@@ -14,6 +14,10 @@ First release, split out of a private SDR project.
   `max_len`, and on a data channel on the advertising access address only AUX PDU types (3, 5, 7, 8) are accepted
   (`aux_only`). A broken rule ends the frame at that byte with `aborted` (and `aborted_type`) and `crc_ok` 0, and
   the receiver returns to sync search, so a false sync in noise costs 8-16 µs instead of up to 2 ms of blind time.
+  `aux_ext` (default: follows `aux_only`) adds the extended-header rule on those channels for PDU types 7 and 8: a
+  zero length, an Extended Header Length beyond the payload, or flags naming more fields than it end the frame after
+  octet 1, 2 or 3 (a type abort), the checks a receiving link layer makes before it parses the header (Python
+  reference `aux_ext_ok`). `aux_ext=False` builds the earlier receiver exactly; `BleRxBank` takes the same option.
 - `BleRxBank` (`fold.py`): one pipelined receiver for every bin of a 30-bin channel bank, the per-bin state of a
   `BleRx` kept in RAM (`amaranth_dsp.fold`); unrolled CORDIC, the 40-tap correlator computed in parallel by an exact
   integer rewriting of `BleRx`'s sums, one multiplier. Per bin the same syncs, bytes, ends, CRC verdicts and RSSI

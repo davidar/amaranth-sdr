@@ -21,7 +21,8 @@ The module docstring has the clock-by-clock list. In short:
   sample phase, a 480-bit row of exactly those 40 values, shifted once per visit (read 13, write 15; the same row
   recurs every 4 visits);
 - detector arithmetic over all 40 taps in parallel (clocks 14-22);
-- link state per bin (candidate, sync, LFSR, CRC, counters, guard) read at 22, written at 24;
+- link state per bin (candidate, sync, LFSR, CRC, counters, guard; with `aux_ext` the Extended Header Length too,
+  `LINK_EXT`) read at 22, written at 24;
 - three output lanes (sync, byte, abort) at depths chosen so that every event leaves in the clock a `BleRx` on the
   same bus would raise it.
 
@@ -50,6 +51,8 @@ abort flags) is compared per bin, clock for clock (offset 0 for every kind of ev
 - `BleRx` against `BleRxBank(guard=False)`: overlapping frames on several bins with different access addresses,
   channel indices and CRC inits, plus noise;
 - `GuardedBleRx` against `BleRxBank(guard=True)`: the same plus frames that break the type and length rules;
+- the extended-header rule: AUX PDUs cut after octet 1, 2 and 3, ones that pass, a connection bin and an
+  advertising bin where it does not apply, then the same streams with `aux_ext=False` on both sides;
 - hold: a bin held mid-run restarts like a fresh receiver;
 - slow: random traffic on all 29 bins.
 

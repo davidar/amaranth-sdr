@@ -167,10 +167,12 @@ def _cut_prep(il, top, cut, obs, workdir, live=None):
     return out
 
 
-def _link_layout_defines():
-    """The link state's field offsets (BleRxBank's LINK layout) for the property file, and its width and init."""
+def _link_layout_defines(layout=None):
+    """The link state's field offsets (BleRxBank's LINK layout, or the `layout` a bank was built with: LINK_EXT
+    appends fields the property does not read) for the property file, and its width and init."""
     from amaranth import Shape
     from amaranth_ble.fold import LINK
+    LINK = layout or LINK
     widths = {"searching": 1, "cand": 1, "ccnt": 2, "wl": 7, "crc": 24, "sr": 8, "bitcnt": 3, "bytecnt": 9,
               "length": 8, "in_crc": 1, "crc_cnt": 5, "mism": 1, "pend_sof": 1, "rssi": 8}
     d = {}
@@ -193,7 +195,7 @@ def _blerxbank_link(guard=True, m=30, replace=None):
     bank = BleRxBank(m=m, guard=guard)
     il = sby.amaranth_il(bank, "bank")
     bw = max(1, (m - 1).bit_length())
-    lw = _link_layout_defines()["LW"]
+    lw = _link_layout_defines(bank.link_layout)["LW"]
     # the stage-22 copies of the sample's values (the delay chains' last registers: s14 + 8 = s22 and so on)
     cut = {"v22": ("v22", 1), "b22": ("b22", bw), "h22": ("h22", 1), "ok22": ("ok22", 1),
            "metric22": ("metric22", 20), "dd_d4": ("d22", 13), "s_d8": ("s22", 12), "ph_d8": ("ph22", 2),
@@ -206,7 +208,7 @@ def _blerxbank_link(guard=True, m=30, replace=None):
         obs[_comb_wire(il, "o_ab")] = ("ev_ab", 1)
     prepped = _cut_prep(il, "bank", cut, obs, work)
     ref = cryptol.step_circuit(BLE_LINK, "tick", "ble_ref", work / "ref", invariant="valid", replace=replace)
-    d = dict(_link_layout_defines(), M=m, BW=bw)
+    d = dict(_link_layout_defines(bank.link_layout), M=m, BW=bw)
     if not guard:
         d["NOGUARD"] = 1
     return {"bank": prepped}, d, (ref,)
@@ -218,9 +220,10 @@ def _blerxbank_sched(m=30, gap=3):
     from amaranth_ble.fold import BleRxBank, FRONT, TAPS
     from amaranth import Shape
     work = Path(_scratch("blerxbank-sched-"))
-    il = sby.amaranth_il(BleRxBank(m=m), "bank")
+    bank = BleRxBank(m=m)
+    il = sby.amaranth_il(bank, "bank")
     bw = max(1, (m - 1).bit_length())
-    lw = _link_layout_defines()["LW"]
+    lw = _link_layout_defines(bank.link_layout)["LW"]
     cut = {"front_rd": ("front_rd", Shape.cast(FRONT).width), "link_rd": ("link_rd", lw),
            "rrd__data": ("rows_rd", 12 * TAPS)}
     obs = {"v12": ("v12", 1), "v13": ("v13", 1), "v22": ("v22", 1),

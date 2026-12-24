@@ -19,7 +19,7 @@ from amaranth_dsp.foldsim import BankBus, run_bank, compare_events
 MB = 30
 
 
-def bench(streams, cfg, guard=True, aux_only=True, max_len=251, hold=None, tail=40):
+def bench(streams, cfg, guard=True, aux_only=True, aux_ext=None, max_len=251, hold=None, tail=40):
     """streams: {bin: (i, q)} int arrays (all bins without a stream carry zeros); cfg: {bin: dict(aa, ch, ci, adv)}.
     hold: optional {bin: (first_frame, last_frame)} held on the fold (references get a fresh instance instead: not
     used here). Returns (ref events, fold events) per bin with a reference."""
@@ -29,11 +29,11 @@ def bench(streams, cfg, guard=True, aux_only=True, max_len=251, hold=None, tail=
         frames[:len(i), b] = np.asarray(i) + 1j * np.asarray(q)
     bus = BankBus(MB)
     top = Module()
-    fold = BleRxBank(MB, guard=guard, aux_only=aux_only)
+    fold = BleRxBank(MB, guard=guard, aux_only=aux_only, aux_ext=aux_ext)
     top.submodules.fold = fold
     refs = {}
     for b in cfg:
-        r = GuardedBleRx(aux_only=aux_only) if guard else BleRx()
+        r = GuardedBleRx(aux_only=aux_only, aux_ext=aux_ext) if guard else BleRx()
         refs[b] = r
         top.submodules[f"ref{b}"] = r
         top.d.comb += [r.i_in.eq(bus.i), r.q_in.eq(bus.q), r.stb_in.eq(bus.sel[b])]
@@ -160,7 +160,8 @@ def test_guarded_fold_equals_guarded_blerx():
         # advertising: reserved type 9 aborts at the length byte; CONNECT_IND length 34
         12: frame_stream(rng, [M.make_pdu(rng, 10, 0x09), M.make_pdu(rng, 34, 0x05)], ch=38, n=n, gap_us=(20, 40)),
         # data bin on the adv AA: ADV_IND (type 0) -> type abort; AUX_ADV_IND (7) passes; type 2 -> abort
-        5: frame_stream(rng, [M.make_pdu(rng, 9, 0x00), M.make_pdu(rng, 9, 0x07), M.make_pdu(rng, 4, 0x02)],
+        # (its extended header is empty: AdvMode 0, Extended Header Length 0, so the extended-header rule passes it)
+        5: frame_stream(rng, [M.make_pdu(rng, 9, 0x00), bytes([0x07, 9, 0x00]) + bytes(8), M.make_pdu(rng, 4, 0x02)],
                         ch=4),
         # data bin on the adv AA: length 40 > max_len 30 -> length abort (type 7 passes the type rule)
         9: frame_stream(rng, [M.make_pdu(rng, 40, 0x07), M.make_pdu(rng, 3, 0x03)], ch=8),
@@ -222,3 +223,44 @@ def test_random_traffic_on_every_bin():
     good = sum(1 for b in ref for e in ref[b] if e[1] == "eof" and e[2][0])
     print(f"offsets {off}, {nev} events, {good} good frames on {len(ref)} bins")
     assert good >= 20
+
+
+def test_guarded_fold_extended_header_rule():
+    """The extended-header rule (aux_ext, on by default with aux_only) in the fold against GuardedBleRx: AUX PDUs
+    on data bins on the advertising access address cut after octet 1, 2 or 3, PDUs that pass, a connection bin whose
+    type-7 header is not checked, an advertising bin with a broken extended header (advertising rule only). Then the
+    same streams with aux_ext off on both sides: nothing but the legacy type is cut."""
+    from amaranth_ble.guard import aux_ext_ok
+
+    def ext(flags, eh, ad=b"", length=None):
+        body = bytes([eh]) + (bytes([flags]) + bytes(range(1, eh)) if eh else b"") + ad
+        return bytes([0x07, len(body) if length is None else length]) + body
+
+    rng = np.random.default_rng(6)
+    conn = 0x50654E5D
+    good = ext(0x18, 6, bytes(12))                    # ADI + AuxPtr in 6 octets
+    cut1 = bytes([0x07, 0])
+    cut2 = ext(0x00, 30, length=10)
+    cut3 = ext(0x30, 5, bytes(8))                     # AuxPtr + SyncInfo do not fit in 5
+    rsp = bytes([0x08, 14, 0x0D, 0x03]) + bytes(12)   # AUX_CONNECT_RSP, AdvA + TargetA (14 octets)
+    assert [aux_ext_ok(p) for p in (good, cut1, cut2, cut3, rsp)] == [
+        (True, None), (False, 1), (False, 2), (False, 3), (True, None)]
+    cfg = {2: dict(ch=1, adv=0), 6: dict(ch=6, adv=0), 15: dict(aa=conn, ch=14, ci=0x6B3C1A, adv=0),
+           27: dict(ch=39, adv=1)}
+    n = 5200                                          # 1.3 ms: bin 2 needs about 1 ms of air
+    streams = {
+        2: frame_stream(rng, [good, cut1, cut2, rsp], ch=1, n=n, gap_us=(20, 60)),
+        6: frame_stream(rng, [cut3, good, M.make_pdu(rng, 6, 0x40)], ch=6, n=n, gap_us=(20, 60)),
+        15: frame_stream(rng, [cut3, cut2], aa=conn, ch=14, ci=0x6B3C1A, n=n),
+        27: frame_stream(rng, [cut3], ch=39, n=n),
+    }
+    ref, fold = bench(streams, cfg, guard=True)
+    check(ref, fold)
+    kinds = {b: [e[2] for e in ref[b] if e[1] == "eof"] for b in ref}
+    assert kinds[2] == [(1, 0, 0), (0, 1, 1), (0, 1, 1), (1, 0, 0)], kinds
+    assert kinds[6] == [(0, 1, 1), (1, 0, 0), (0, 1, 1)], kinds
+    assert kinds[15][0] == (1, 0, 0) and kinds[27] == [(1, 0, 0)], kinds
+    ref, fold = bench(streams, cfg, guard=True, aux_ext=False)
+    check(ref, fold)
+    ends = [e[2] for e in ref[2] if e[1] == "eof"]
+    assert len(ends) == 4 and not any(ab for ok, ab, abt in ends), ends   # cut2 now ends on a bad CRC instead
