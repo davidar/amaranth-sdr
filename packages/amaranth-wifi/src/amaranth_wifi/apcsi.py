@@ -28,8 +28,10 @@ MSUM_W = 31                     # sum of 52 CORDIC magnitudes of 23-bit values: 
 
 
 class CsiReport(wiring.Component):
-    def __init__(self, depth=512, source=ax.CSI_SRC):
-        self.depth, self.source = depth, source
+    def __init__(self, depth=512, source=ax.CSI_SRC, meanlog_off=fx.MEANLOG_OFF):
+        # meanlog_off: log2(52 x the magnitude unit's gain) in 1/256 units (fx.MEANLOG_OFF for the CORDIC's K;
+        # aprx_fixed.MEANLOG_OFF_MAG for WifiApRx(rotator="mult"))
+        self.depth, self.source, self.meanlog_off = depth, source, meanlog_off
         super().__init__({
             # one frame, valid with `go` (the frame's EOF)
             "go": In(1), "t_ltf": In(24), "cfo20": In(16), "snr_q": In(8), "nib": In(4), "length": In(12),
@@ -145,7 +147,7 @@ class CsiReport(wiring.Component):
                 m.next = "LOG2"
             with m.State("LOG2"):
                 v = Signal(signed(19))
-                m.d.comb += v.eq((((lg_e << 10) + lg_tab[lg_top]) >> 2) - fx.MEANLOG_OFF)
+                m.d.comb += v.eq((((lg_e << 10) + lg_tab[lg_top]) >> 2) - self.meanlog_off)
                 m.d.sync += mean_log.eq(Mux(msum == 0, 0, Mux(v < 0, 0, v)))
                 m.next = "ROOM"
             with m.State("ROOM"):

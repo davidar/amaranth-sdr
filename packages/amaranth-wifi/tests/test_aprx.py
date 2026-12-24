@@ -275,3 +275,57 @@ def test_aprxgate_chunked_equals_whole(tmp_path):
             whole, fr = ax.receiver(i[:n], q[:n], cfg)
             assert ny == len(fr["yr"])
             assert [key(r) for r in got] == [key(r) for r in whole] and len(whole) == 5
+
+
+# ------------------------------------------------------------------------------------------------ build options
+MULT = ax.Cfg(block=1024, nblk=6, rotator="mult")
+
+
+def test_model_mult_all_rates():
+    # rotator="mult": every rate still decodes at +-25 ppm (sensitivity: aprxsweep --rotator mult, APRX_NOTES)
+    for ppm in (-25, 25):
+        rng = np.random.default_rng(ppm + 200)
+        frames = [(sim.rand_psdu(rng, 120), r, ppm) for r in RATES]
+        _, _, out = run_model(frames, snr=30, cfg=MULT)
+        ok = [r for r in out if r.status == "ok"]
+        assert [r.rate for r in ok] == list(RATES) and all(r.fcs_ok for r in ok)
+        assert [bytes(r.psdu) for r in ok] == [f[0] for f in frames]
+        # the angles come from the same CORDIC: the CFO estimate is the default's
+        _, _, ref = run_model(frames, snr=30)
+        assert [r.cfo20 for r in ok] == [r.cfo20 for r in ref if r.status == "ok"]
+
+
+def option_frames(seed):
+    rng = np.random.default_rng(seed)
+    return [(sim.rand_psdu(rng, 200), r, 20 * (-1) ** k) for k, r in enumerate(RATES)]
+
+
+@pytest.mark.slow
+@need_v
+@pytest.mark.parametrize("rotator", ("mult",))
+def test_rtl_options_match_model(rotator):
+    """The Verilated WifiApRx(rotator=) against the model with the same option, at 30 and 10 dB: words and rx_end
+    strobes."""
+    from amaranth_wifi.vaprx.run import run_array
+    cfg = ax.Cfg(block=CFG.block, nblk=CFG.nblk, rotator=rotator)
+    for snr, seed in ((30, 31), (10, 32)):
+        frames = option_frames(seed)
+        i, q, out = run_model(frames, snr=snr, seed=seed, cfg=cfg)
+        w, ev, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, rotator=rotator)
+        assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)
+        assert len(ev) == sum(r.emit and not r.ht for r in out)
+        if snr == 30:
+            assert sum(r.fcs_ok for r in out) == len(RATES)
+
+
+@pytest.mark.slow
+@need_v
+def test_rtl_mult_ht_and_long_frame():
+    rng = np.random.default_rng(11)
+    frames = [(synth.tx_ht(40, seed=1), 6, -10), (sim.rand_psdu(rng, 1500), 54, 25),
+              (synth.tx_ht(30, seed=2, nextra=6), 6, 5), (sim.rand_psdu(rng, 400), 6, -25)]
+    i, q, out = run_model(frames, snr=25, seed=4, cfg=MULT)
+    assert [bool(r.ht) for r in out] == [True, False, True, False] and out[1].fcs_ok
+    from amaranth_wifi.vaprx.run import run_array
+    w, _, _ = run_array(np.stack([i, q], 1), block=CFG.block, nblk=CFG.nblk, rotator="mult")
+    assert [x for x in w if (x >> 24) & 3 != 3] == ax.emitted_words(out)

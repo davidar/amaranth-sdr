@@ -125,6 +125,37 @@ def cordic_vec(x, y, z, rotate):
     return x, y, z
 
 
+# ------------------------------------------------------------------------------------------------- build options
+# Resource trades, off by default (APRX_NOTES "Build options"). rotator="mult" (aprxrot.py): the CORDIC's three jobs
+# on three smaller units. Rotation = complex multiply by a 1024-entry sine/cosine table at the CORDIC's gain K
+# (rot_table); angles = the same CORDIC run serially (fx.angle_of, unchanged); magnitudes = max(L, L - L/8 + S/2)
+# (mag_approx).
+ROTATORS = ("cordic", "mult")
+ROT_BITS = 10                       # table index: the phase rounded to 10 bits
+ROT_N = 1 << ROT_BITS
+ROT_TW = 18                         # table entries signed 18-bit (one DSP48 B input)
+ROT_SH = 16                         # entries are round(K 2^16 cos), K = the 20-iteration CORDIC gain
+ROT_COS = [int(round(fx.CORDIC_K * (1 << ROT_SH) * math.cos(2 * math.pi * k / ROT_N))) for k in range(ROT_N)]
+ROT_SIN = [int(round(fx.CORDIC_K * (1 << ROT_SH) * math.sin(2 * math.pi * k / ROT_N))) for k in range(ROT_N)]
+MAG_GAIN = 0.99383                  # mean of mag_approx over the angle (aprxrot.MagApprox)
+MEANLOG_OFF_MAG = int(round(math.log2(52 * MAG_GAIN) * 256))   # fx.MEANLOG_OFF for the approximate magnitudes
+
+def rot_table(x, y, z):
+    """aprxrot.TableRotator on int64 arrays: K (x + jy) e^{jz} with the table's rounded phase, floor >> 16."""
+    x = np.asarray(x, np.int64); y = np.asarray(y, np.int64)
+    z = np.broadcast_to(np.asarray(z, np.int64) & M32, np.broadcast(x, y).shape)
+    idx = ((z + (1 << (31 - ROT_BITS))) >> (32 - ROT_BITS)) & (ROT_N - 1)
+    c = np.asarray(ROT_COS, np.int64)[idx]; s = np.asarray(ROT_SIN, np.int64)[idx]
+    return (x * c - y * s) >> ROT_SH, (x * s + y * c) >> ROT_SH
+
+
+def mag_approx(x, y):
+    """aprxrot.MagApprox: max(L, L - (L >> 3) + (S >> 1)), L/S the larger/smaller of |x|, |y|."""
+    ax_ = np.abs(np.asarray(x, np.int64)); ay_ = np.abs(np.asarray(y, np.int64))
+    L = np.maximum(ax_, ay_); S = np.minimum(ax_, ay_)
+    return np.maximum(L, L - (L >> 3) + (S >> 1))
+
+
 # ------------------------------------------------------------------------------------------------- detector
 def detector(yr, yi, floor_k=FLOOR_K, thr_sh=THR_SH, block=fx.FLOOR_BLOCK, nblk=fx.FLOOR_NBLK):
     """fx.detector with the metric threshold 25 |C|^2 > (P^2 << thr_sh). Returns (per-N dict, candidates)."""
@@ -229,6 +260,7 @@ class Cfg:
     block: int = fx.FLOOR_BLOCK
     nblk: int = fx.FLOOR_NBLK
     gain: int = 0                                 # gain tag copied into word 3
+    rotator: str = "cordic"                       # build option WifiApRx(rotator=): "cordic" or "mult"
 
 
 # ------------------------------------------------------------------------------------------------- MAC header rules
@@ -300,7 +332,10 @@ class Processor:
         """Pilot common phase: each pilot W x value x polarity rotated by -slope k, summed, normalised, angle."""
         pv = fx.PILOT_VAL * pol
         k = np.asarray(fx.PILOT_K, np.int64)
-        x, y, _ = cordic_vec(wr[fx.PIDX] * pv, wi[fx.PIDX] * pv, (-(slope * k)) & M32, True)
+        if self.cfg.rotator == "mult":
+            x, y = rot_table(wr[fx.PIDX] * pv, wi[fx.PIDX] * pv, (-(slope * k)) & M32)
+        else:
+            x, y, _ = cordic_vec(wr[fx.PIDX] * pv, wi[fx.PIDX] * pv, (-(slope * k)) & M32, True)
         sr, si = int(x.sum()), int(y.sum())
         return fx.angle_of(sr, si)
 
@@ -308,6 +343,8 @@ class Processor:
         """Rotate the 48 data W (DATA_K order) by -(ph + slope k): K-scaled (x, y)."""
         k = np.asarray(fx.DATA_K, np.int64)
         phi = (ph + slope * k) & M32
+        if self.cfg.rotator == "mult":
+            return rot_table(wr[fx.DIDX], wi[fx.DIDX], (-phi) & M32)
         x, y, _ = cordic_vec(wr[fx.DIDX], wi[fx.DIDX], (-phi) & M32, True)
         return x, y
 
@@ -348,7 +385,10 @@ class Processor:
         zr, zi = self.fetch(t, 0, ZN, inc_c)
         ar = (np.correlate(zr, LTF_QR, "valid") - np.correlate(zi, LTF_QI, "valid"))[XC0:XC0 + XCN]
         ai = (np.correlate(zr, LTF_QI, "valid") + np.correlate(zi, LTF_QR, "valid"))[XC0:XC0 + XCN]
-        xc, _, _ = cordic_vec(ar, ai, 0, False)
+        if cfg.rotator == "mult":
+            xc = mag_approx(ar, ai)
+        else:
+            xc, _, _ = cordic_vec(ar, ai, 0, False)
         pair = xc[:XCN - 64] + xc[64:]
         i1 = XC0 + int(np.argmax(pair))
         r.i1 = i1
@@ -381,8 +421,11 @@ class Processor:
         r.t_ltf = t + t1
         r.H = np.stack([Hr, Hi], 1)
         r.csi_exp = max(0, nb - 11)
-        msum = int(cordic_vec(Hr, Hi, 0, False)[0].sum())
-        r.mean_log = max(0, min(0xFFFF, (fx.log2_fix(msum) >> 2) - fx.MEANLOG_OFF)) if msum > 0 else 0
+        if cfg.rotator == "mult":
+            msum, moff = int(mag_approx(Hr, Hi).sum()), MEANLOG_OFF_MAG
+        else:
+            msum, moff = int(cordic_vec(Hr, Hi, 0, False)[0].sum()), fx.MEANLOG_OFF
+        r.mean_log = max(0, min(0xFFFF, (fx.log2_fix(msum) >> 2) - moff)) if msum > 0 else 0
         eh = max(0, nb - (fx.H18 - 1))
         h18r, h18i = Hr >> eh, Hi >> eh
         w = (h18r * h18r + h18i * h18i) >> 16

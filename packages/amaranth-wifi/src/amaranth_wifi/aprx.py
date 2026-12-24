@@ -76,6 +76,7 @@ from . import fixed as fx
 from . import aprx_fixed as ax
 from .wififront import WifiFront, IDX, C64W, CAND_W, bitlen
 from .aprxvit import ViterbiRt
+from .aprxrot import TableRotator, SerialCordic, MagApprox
 
 CMD_AP = ax.CMD_AP
 SRC = ax.SRC_AP
@@ -126,7 +127,10 @@ def sat(v, lo, hi):
 
 
 class ApProc(wiring.Component):
-    def __init__(self, debug=False, out_depth=512, source=SRC, csi=False, csi_source=ax.CSI_SRC, csi_depth=512):
+    def __init__(self, debug=False, out_depth=512, source=SRC, csi=False, csi_source=ax.CSI_SRC, csi_depth=512,
+                 rotator="cordic"):
+        assert rotator in ax.ROTATORS
+        self.rotator = rotator
         self.debug = debug
         self.source = source
         self.out_depth = out_depth
@@ -160,11 +164,30 @@ class ApProc(wiring.Component):
             if self.debug:
                 m.d.comb += [self.dbg_stb.eq(1), self.dbg_code.eq(code), self.dbg_val.eq(val)]
 
-        m.submodules.cordic = cor = Cordic(20, 31, tag_width=7)
+        mult = self.rotator == "mult"
+        if mult:
+            # rotator="mult" (aprxrot.py): rotations on a table + DSP complex multiplier, angles on a serial CORDIC,
+            # magnitudes approximated; each use site below names the unit that does its job
+            m.submodules.rotm = rot_u = TableRotator(WW, tag_width=7)
+            m.submodules.angs = ang_u = SerialCordic(20, 31, tag_width=7)
+            m.submodules.maga = mag_u = MagApprox(24, tag_width=7)
+        else:
+            m.submodules.cordic = cor = Cordic(20, 31, tag_width=7)
+            rot_u = ang_u = mag_u = cor
         m.submodules.fft = fft = Fft(64, fx.FFT_IN)
         m.submodules.vit = vit = ViterbiRt()
         m.submodules.derot = der = NcoMix(16, ZW, 16, +1, True, True)
-        m.d.comb += cor.stb_in.eq(0)
+        if mult:
+            m.d.comb += [rot_u.stb_in.eq(0), ang_u.stb_in.eq(0), mag_u.stb_in.eq(0)]
+        else:
+            m.d.comb += cor.stb_in.eq(0)
+
+        def feed(u, x, y, z, rotate, tag):
+            # one input to one of the rotator="mult" units (the CORDIC statements stay written out at each site,
+            # in their original order, so the default netlist does not change)
+            if u is mag_u:
+                return [u.x_in.eq(x), u.y_in.eq(y), u.stb_in.eq(1), u.tag_in.eq(tag)]
+            return [u.x_in.eq(x), u.y_in.eq(y), u.z_in.eq(z), u.stb_in.eq(1), u.tag_in.eq(tag)]
 
         # ============================================================ fetch: y[base + off + k] e^{j (ph0 + k inc)}
         # one sample per clock while the samples are there, waiting for each one that is not
@@ -262,7 +285,11 @@ class ApProc(wiring.Component):
             m.d.comb += p.en.eq(0)
         if self.csi:
             from .apcsi import CsiReport, MSUM_W
-            m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source)
+            if mult:
+                m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source,
+                                                   meanlog_off=ax.MEANLOG_OFF_MAG)
+            else:
+                m.submodules.csi = csi = CsiReport(depth=self.csi_depth, source=self.csi_source)
             m.submodules.csib = csib = memory.Memory(shape=8, depth=32, init=[])   # PSDU bytes 0-23 of the frame
             cbw = csib.write_port(); cbr = csib.read_port()
             m.d.comb += [cbw.en.eq(0), cbr.addr.eq(csi.b_addr), csi.b_data.eq(cbr.data), csi.h_data.eq(hr.data),
@@ -430,11 +457,11 @@ class ApProc(wiring.Component):
         # pilot rotations and their sum
         sp_n = Signal(2); sp_got = Signal(3); sr_acc = Signal(signed(34)); si_acc = Signal(signed(34))
         sn_re, sn_im, sn_bl, sn_s, sn_x, sn_y = normaliser("sn")
-        with m.If(cor.stb & (cor.tag[2:7] == 0b01001)):            # 0x24 .. 0x27
-            m.d.sync += [sr_acc.eq(sr_acc + cor.x), si_acc.eq(si_acc + cor.y), sp_got.eq(sp_got + 1)]
+        with m.If(rot_u.stb & (rot_u.tag[2:7] == 0b01001)):        # 0x24 .. 0x27
+            m.d.sync += [sr_acc.eq(sr_acc + rot_u.x), si_acc.eq(si_acc + rot_u.y), sp_got.eq(sp_got + 1)]
         ph_got = Signal()
-        with m.If(cor.stb & (cor.tag == 0x22)):
-            m.d.sync += [ph.eq(cor.z), ph_got.eq(1)]
+        with m.If(ang_u.stb & (ang_u.tag == 0x22)):
+            m.d.sync += [ph.eq(ang_u.z), ph_got.eq(1)]
         # slope x k for the pilots: k = -21, -7, 7, 21
         s21 = Signal(32); s7 = Signal(32)
         m.d.comb += [s21.eq((slope << 4) + (slope << 2) + slope), s7.eq((slope << 3) - slope)]
@@ -446,7 +473,7 @@ class ApProc(wiring.Component):
         didx = Array(C(d, 6) for d in DIDX)
         m.d.sync += rot_rv.eq(0)
         ro_v = Signal(); ro_n = Signal(6)
-        m.d.comb += [ro_v.eq(cor.stb & cor.tag[6]), ro_n.eq(cor.tag[:6])]
+        m.d.comb += [ro_v.eq(rot_u.stb & rot_u.tag[6]), ro_n.eq(rot_u.tag[:6])]
         # demap pipeline: d1 (x, y, w), d2 (thresholds), d3 (soft word), write
         d1_v = Signal(); d1_n = Signal(6); d1_x = Signal(signed(34)); d1_y = Signal(signed(34)); d1_w = Signal(19)
         d2_v = Signal(); d2_n = Signal(6); d2_x = Signal(signed(34)); d2_y = Signal(signed(34))
@@ -456,9 +483,9 @@ class ApProc(wiring.Component):
         m.d.sync += [d1_v.eq(0), d2_v.eq(0), d3_v.eq(0)]
         m.d.comb += wtr.addr.eq(didx[ro_n])
         with m.If(ro_v):
-            m.d.sync += [d1_v.eq(1), d1_n.eq(ro_n), d1_x.eq(cor.x), d1_y.eq(cor.y), d1_w.eq(wtr.data)]
+            m.d.sync += [d1_v.eq(1), d1_n.eq(ro_n), d1_x.eq(rot_u.x), d1_y.eq(rot_u.y), d1_w.eq(wtr.data)]
             with m.If(sym_ht):
-                xs = cor.x >> 14; ys = cor.y >> 14
+                xs = rot_u.x >> 14; ys = rot_u.y >> 14
                 m.d.sync += [ire.eq(ire + xs * xs), iim.eq(iim + ys * ys)]
         with m.If(d1_v):
             m.d.sync += [d2_v.eq(1), d2_n.eq(d1_n), d2_x.eq(d1_x), d2_y.eq(d1_y),
@@ -521,9 +548,12 @@ class ApProc(wiring.Component):
                     m.next = "PR"
             with m.State("PR"):
                 kv = pk[sp_n]
-                m.d.comb += [cor.x_in.eq(Array(wpr)[sp_n]), cor.y_in.eq(Array(wpi)[sp_n]),
-                             cor.z_in.eq(Mux(pneg[sp_n], kv, -kv)), cor.rotate.eq(1), cor.stb_in.eq(1),
-                             cor.tag_in.eq(0x24 | sp_n)]
+                if mult:
+                    m.d.comb += feed(rot_u, Array(wpr)[sp_n], Array(wpi)[sp_n], Mux(pneg[sp_n], kv, -kv), 1, 0x24 | sp_n)
+                else:
+                    m.d.comb += [cor.x_in.eq(Array(wpr)[sp_n]), cor.y_in.eq(Array(wpi)[sp_n]),
+                                 cor.z_in.eq(Mux(pneg[sp_n], kv, -kv)), cor.rotate.eq(1), cor.stb_in.eq(1),
+                                 cor.tag_in.eq(0x24 | sp_n)]
                 m.d.sync += sp_n.eq(sp_n + 1)
                 with m.If(sp_n == 3):
                     m.next = "PRW"
@@ -538,8 +568,11 @@ class ApProc(wiring.Component):
                 m.d.sync += [sn_x.eq(sn_re >> sn_s), sn_y.eq(sn_im >> sn_s)]
                 m.next = "PN3"
             with m.State("PN3"):
-                m.d.comb += [cor.x_in.eq(sn_x), cor.y_in.eq(sn_y), cor.z_in.eq(0), cor.rotate.eq(0),
-                             cor.stb_in.eq(1), cor.tag_in.eq(0x22)]
+                if mult:
+                    m.d.comb += feed(ang_u, sn_x, sn_y, 0, 0, 0x22)
+                else:
+                    m.d.comb += [cor.x_in.eq(sn_x), cor.y_in.eq(sn_y), cor.z_in.eq(0), cor.rotate.eq(0),
+                                 cor.stb_in.eq(1), cor.tag_in.eq(0x22)]
                 m.next = "PHW"
             with m.State("PHW"):
                 with m.If(ph_got):
@@ -558,8 +591,11 @@ class ApProc(wiring.Component):
                     m.d.sync += [sym_busy.eq(0), f_clipen.eq(0)]
                     m.next = "IDLE"
         with m.If(rot_rv):
-            m.d.comb += [cor.x_in.eq(wr.data[0:WW].as_signed()), cor.y_in.eq(wr.data[WW:2 * WW].as_signed()),
-                         cor.z_in.eq(-phi), cor.rotate.eq(1), cor.stb_in.eq(1), cor.tag_in.eq(0x40 | rot_nd)]
+            if mult:
+                m.d.comb += feed(rot_u, wr.data[0:WW].as_signed(), wr.data[WW:2 * WW].as_signed(), -phi, 1, 0x40 | rot_nd)
+            else:
+                m.d.comb += [cor.x_in.eq(wr.data[0:WW].as_signed()), cor.y_in.eq(wr.data[WW:2 * WW].as_signed()), cor.z_in.eq(-phi), cor.rotate.eq(1),
+                             cor.stb_in.eq(1), cor.tag_in.eq(0x40 | rot_nd)]
             m.d.sync += phi.eq(phi + Mux(dk_step[rot_nd] == 2, slope << 1, slope))
 
         # ============================================================ feeder: banks -> depuncture -> pair FIFO
@@ -665,17 +701,20 @@ class ApProc(wiring.Component):
             m.d.sync += [drain.eq(NL), drain_g.eq(cg - 1)]
         with m.If(drain != 0):
             ln = NL - drain
-            m.d.comb += [cor.x_in.eq(Array(hold_r)[ln[:5]]), cor.y_in.eq(Array(hold_i)[ln[:5]]), cor.z_in.eq(0),
-                         cor.rotate.eq(0), cor.stb_in.eq(1), cor.tag_in.eq(ln[:5])]
+            if mult:
+                m.d.comb += feed(mag_u, Array(hold_r)[ln[:5]], Array(hold_i)[ln[:5]], 0, 0, ln[:5])
+            else:
+                m.d.comb += [cor.x_in.eq(Array(hold_r)[ln[:5]]), cor.y_in.eq(Array(hold_i)[ln[:5]]), cor.z_in.eq(0), cor.rotate.eq(0),
+                             cor.stb_in.eq(1), cor.tag_in.eq(ln[:5])]
             m.d.sync += drain.eq(drain - 1)
         with m.If(drain == NL):
             m.d.sync += xcg_cur.eq(drain_g)
         xc_addr = Signal(9)
-        m.d.comb += xc_addr.eq(Cat(cor.tag[:5], xcg_cur))
-        with m.If(cor.stb & (cor.tag[5:7] == 0) & c_run):
-            m.d.comb += [xw.addr.eq(xc_addr), xw.data.eq(cor.x), xw.en.eq(1)]
+        m.d.comb += xc_addr.eq(Cat(mag_u.tag[:5], xcg_cur))
+        with m.If(mag_u.stb & (mag_u.tag[5:7] == 0) & c_run):
+            m.d.comb += [xw.addr.eq(xc_addr), xw.data.eq(mag_u.x), xw.en.eq(1)]
             m.d.sync += xc_cnt.eq(xc_cnt + 1)
-            dbg(DBG_XC, Cat(cor.x, xc_addr))
+            dbg(DBG_XC, Cat(mag_u.x, xc_addr))
         # incremental argmax of xc[i] + xc[i + 64], i = 0 .. XCN - 65 (positions XC0 + i)
         am_i = Signal(9); am_rv = Signal(); am_id = Signal(9); am_best = Signal(XCW + 1); am_arg = Signal(9)
         m.d.sync += am_rv.eq(0)
@@ -733,8 +772,11 @@ class ApProc(wiring.Component):
             if self.csi:
                 # mean |H| for the channel report: the CORDIC is idle during this pass (tag 0x30 is unused elsewhere;
                 # the symbol engine's first CORDIC input comes after a 64-sample fetch and the FFT)
-                m.d.comb += [cor.x_in.eq(hrw), cor.y_in.eq(hiw), cor.z_in.eq(0), cor.rotate.eq(0), cor.stb_in.eq(1),
-                             cor.tag_in.eq(0x30)]
+                if mult:
+                    m.d.comb += feed(mag_u, hrw, hiw, 0, 0, 0x30)
+                else:
+                    m.d.comb += [cor.x_in.eq(hrw), cor.y_in.eq(hiw), cor.z_in.eq(0), cor.rotate.eq(0),
+                                 cor.stb_in.eq(1), cor.tag_in.eq(0x30)]
         with m.Else():
             m.d.sync += wp_v2.eq(0)
         with m.If(wp_v2):
@@ -742,8 +784,8 @@ class ApProc(wiring.Component):
         with m.Else():
             m.d.sync += wp_v3.eq(0)
         if self.csi:
-            with m.If(cor.stb & (cor.tag == 0x30)):
-                m.d.sync += csi_msum.eq(csi_msum + cor.x)
+            with m.If(mag_u.stb & (mag_u.tag == 0x30)):
+                m.d.sync += csi_msum.eq(csi_msum + mag_u.x)
         with m.If(wp_v3):
             w_ = sqw >> 16
             m.d.comb += [wtw.addr.eq(wp_u3), wtw.data.eq(w_), wtw.en.eq(1)]
@@ -810,12 +852,15 @@ class ApProc(wiring.Component):
                 m.d.sync += [nr_x.eq(nr_re >> nr_s), nr_y.eq(nr_im >> nr_s)]
                 m.next = "CN3"
             with m.State("CN3"):
-                m.d.comb += [cor.x_in.eq(nr_x), cor.y_in.eq(nr_y), cor.z_in.eq(0), cor.rotate.eq(0),
-                             cor.stb_in.eq(1), cor.tag_in.eq(0x20)]
+                if mult:
+                    m.d.comb += feed(ang_u, nr_x, nr_y, 0, 0, 0x20)
+                else:
+                    m.d.comb += [cor.x_in.eq(nr_x), cor.y_in.eq(nr_y), cor.z_in.eq(0), cor.rotate.eq(0),
+                                 cor.stb_in.eq(1), cor.tag_in.eq(0x20)]
                 m.next = "CN4"
             with m.State("CN4"):
-                with m.If(cor.stb & (cor.tag == 0x20)):
-                    m.d.sync += inc_c.eq(Cat(cor.z[4:32], cor.z[31].replicate(4)))
+                with m.If(ang_u.stb & (ang_u.tag == 0x20)):
+                    m.d.sync += inc_c.eq(Cat(ang_u.z[4:32], ang_u.z[31].replicate(4)))
                     m.next = "ZF0"
             with m.State("ZF0"):
                 dbg(DBG_INC_C, inc_c.as_signed())
@@ -864,12 +909,15 @@ class ApProc(wiring.Component):
                 m.d.sync += [nr_x.eq(nr_re >> nr_s), nr_y.eq(nr_im >> nr_s)]
                 m.next = "FN3"
             with m.State("FN3"):
-                m.d.comb += [cor.x_in.eq(nr_x), cor.y_in.eq(nr_y), cor.z_in.eq(0), cor.rotate.eq(0),
-                             cor.stb_in.eq(1), cor.tag_in.eq(0x21)]
+                if mult:
+                    m.d.comb += feed(ang_u, nr_x, nr_y, 0, 0, 0x21)
+                else:
+                    m.d.comb += [cor.x_in.eq(nr_x), cor.y_in.eq(nr_y), cor.z_in.eq(0), cor.rotate.eq(0),
+                                 cor.stb_in.eq(1), cor.tag_in.eq(0x21)]
                 m.next = "FN4"
             with m.State("FN4"):
-                with m.If(cor.stb & (cor.tag == 0x21)):
-                    m.d.sync += inc.eq(inc_c + Cat(cor.z[6:32], cor.z[31].replicate(6)))
+                with m.If(ang_u.stb & (ang_u.tag == 0x21)):
+                    m.d.sync += inc.eq(inc_c + Cat(ang_u.z[6:32], ang_u.z[31].replicate(6)))
                     m.next = "CFO20"
             with m.State("CFO20"):
                 dbg(DBG_INC, inc.as_signed())
@@ -1172,7 +1220,16 @@ class WifiApRx(wiring.Component):
     """The AP receiver with its front end, buffers and command decoder (module docstring)."""
 
     def __init__(self, block=fx.FLOOR_BLOCK, nblk=fx.FLOOR_NBLK, debug=False, ap_ports=False, opcode=CMD_AP,
-                 source=SRC, csi=False, csi_opcode=ax.CSI_OPCODE, csi_source=ax.CSI_SRC, csi_en_reset=1):
+                 source=SRC, csi=False, csi_opcode=ax.CSI_OPCODE, csi_source=ax.CSI_SRC, csi_en_reset=1,
+                 rotator="cordic"):
+        # A build option that trades sensitivity for resources (APRX_NOTES "Build options"); the defaults
+        # are the full receiver and their netlist is unchanged by the options' existence.
+        # rotator: "cordic" (default) = one pipelined CORDIC for every rotation, angle and magnitude; "mult" = a
+        # sine/cosine table in block RAM with a DSP complex multiplier for the rotations, a serial CORDIC for the
+        # angles and an approximate magnitude for the timing argmax and the report's mean |H| (aprxrot.py): fewer
+        # LUTs and flip-flops for 6 more DSP48 and one RAMB36, and receives within the sweep's resolution of the default.
+        assert rotator in ax.ROTATORS, rotator
+        self.rotator = rotator
         # opcode: the command words' [31:24] this receiver answers; source: the 6-bit tag in [31:26] of its words.
         self.opcode, self.source = opcode, source
         # csi: channel-state reports (APRX_NOTES "Channel-state reports"): the former CSI receiver's records, built
@@ -1280,7 +1337,7 @@ class WifiApRx(wiring.Component):
             if not self.ap_ports:
                 run = Signal()
                 m.d.comb += run.eq(en & c_en)
-        core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source)
+        core = _Core(self.block, self.nblk, self.debug, self.source, self.csi, self.csi_source, self.rotator)
         m.submodules.core = ResetInserter(~run)(core)
         if self.csi:
             m.d.comb += [core.csi_en.eq(c_en), core.csi_chan.eq(c_chan), core.csi_min_snr.eq(c_snr),
@@ -1310,8 +1367,9 @@ class WifiApRx(wiring.Component):
 
 
 class _Core(Elaboratable):
-    def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC):
+    def __init__(self, block, nblk, debug, source=SRC, csi=False, csi_source=ax.CSI_SRC, rotator="cordic"):
         self.block, self.nblk, self.debug, self.source = block, nblk, debug, source
+        self.rotator = rotator
         self.csi, self.csi_source = csi, csi_source
         if csi:
             for n, w in (("csi_word", 32), ("csi_valid", 1), ("csi_ready", 1), ("csi_en", 1), ("csi_chan", 3),
@@ -1331,14 +1389,18 @@ class _Core(Elaboratable):
     def elaborate(self, platform):
         m = Module()
         m.submodules.front = fr = WifiFront(self.block, self.nblk, thr_port=True)
+        opt = {}
+        if self.rotator != "cordic":
+            opt = dict(rotator=self.rotator)
         if self.csi:
-            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, csi=True, csi_source=self.csi_source)
+            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, csi=True, csi_source=self.csi_source,
+                                            **opt)
             m.d.comb += [pr.csi_en.eq(self.csi_en), pr.csi_chan.eq(self.csi_chan), pr.csi_min_snr.eq(self.csi_min_snr),
                          pr.csi_max_cfo.eq(self.csi_max_cfo), pr.csi_lim_n.eq(self.csi_lim_n),
                          pr.csi_lim_w.eq(self.csi_lim_w), self.csi_word.eq(pr.csi_word),
                          self.csi_valid.eq(pr.csi_valid), pr.csi_ready.eq(self.csi_ready)]
         else:
-            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source)
+            m.submodules.proc = pr = ApProc(debug=self.debug, source=self.source, **opt)
         m.submodules.sb = sb = memory.Memory(shape=32, depth=BUFN, init=[])
         sbw = sb.write_port(); sbr = sb.read_port()
         m.submodules.rail = rl = memory.Memory(shape=1, depth=BUFN, init=[])

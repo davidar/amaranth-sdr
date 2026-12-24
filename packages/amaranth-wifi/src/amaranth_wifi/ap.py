@@ -620,7 +620,10 @@ class WifiAp(wiring.Component):
 
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, rx_opcode=None, rx_source=None,
                  opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, csi=False, csi_opcode=None,
-                 csi_source=None, csi_en_reset=1):
+                 csi_source=None, csi_en_reset=1, rx_rotator="cordic"):
+        # rx_rotator: the OFDM receiver's resource trade (WifiApRx rotator, APRX_NOTES "Build options"); the default
+        # is the full receiver.
+        self.rx_rotator = rx_rotator
         # rx_opcode / rx_source: the OFDM receiver's (WifiApRx defaults when None); opcodes / source: ApMac's.
         # csi: the OFDM receiver's channel-state reports (WifiApRx(csi=True); csi_opcode / csi_source: its defaults
         # 0x40 / 53 when None), on the word stream after the receiver's and ApMac's words. Off: netlist unchanged.
@@ -647,6 +650,8 @@ class WifiAp(wiring.Component):
         if self.csi:
             rkw.update({k: v for k, v in (("csi_opcode", self.csi_opcode), ("csi_source", self.csi_source))
                         if v is not None}, csi=True, csi_en_reset=self.csi_en_reset)
+        if self.rx_rotator != "cordic":
+            rkw["rotator"] = self.rx_rotator
         m.submodules.rx = rx = WifiApRx(ap_ports=True, **rkw)
         dsss_off = Signal()
         m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx())
