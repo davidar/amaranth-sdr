@@ -137,3 +137,15 @@ def test_bins_for():
     with pytest.raises(AssertionError):
         bins_for([-14, -14 + 60], "zigbee")               # 60 MHz apart: the same bin
     assert KIND_M == {"zigbee": 12, "ble": 30}
+
+
+def test_stb_max_fanout_is_an_attribute_only():
+    """stb_max_fanout puts MAX_FANOUT on the Pfb output strobe's register (the FFT's clock enable) and changes nothing
+    else: the default netlist carries no attribute, and with it the Verilog differs only by the attribute lines."""
+    from amaranth.back import verilog
+    plain = verilog.convert(ChannelBank("ble"), name="bank", emit_src=False)
+    assert "max_fanout" not in plain
+    tagged = verilog.convert(ChannelBank("ble", stb_max_fanout=256), name="bank", emit_src=False)
+    extra = [ln for ln in tagged.splitlines() if ln not in set(plain.splitlines())]
+    assert extra and all(ln.strip() == "(* max_fanout = 256 *)" for ln in extra)
+    assert [ln for ln in tagged.splitlines() if "max_fanout" not in ln] == plain.splitlines()

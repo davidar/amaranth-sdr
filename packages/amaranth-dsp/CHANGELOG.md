@@ -22,7 +22,8 @@ First release, split out of a private SDR project.
 - `BankPower`, `BandMon`: per-bin power and ADC rail reports.
 - `ChannelBank`: one channeliser bank (`Pfb` + `Fft` + one register stage: right shift, saturation, one-hot strobe
   per bin on a shared i/q bus) for one receiver per bin; `bins_for`, bit-exact `channelbank_model`; prototypes by
-  kind or explicit `m` / `taps` / `shift`; 8 tests.
+  kind or explicit `m` / `taps` / `shift`; 8 tests. `stb_max_fanout` (also on `Pfb`): a MAX_FANOUT synthesis
+  attribute on the strobe that clock-enables the whole FFT, so Vivado replicates its register; default none.
 - `fold`: helpers for folded receivers (one pipelined datapath serving every bin of a bank in turn): `BinState`
   (per-bin registers in RAM with a named layout, and the read-modify-write schedule rule, `check_schedule`) and
   `TagDecoder` (tagged event records in one or more lanes to per-slot strobes plus a shared payload bus).

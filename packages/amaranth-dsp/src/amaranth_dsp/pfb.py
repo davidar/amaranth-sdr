@@ -78,7 +78,13 @@ def branch_gain_bound(taps, m):
 
 
 class Pfb(wiring.Component):
-    def __init__(self, m, taps, oversample=2, in_width=16, out_width=16, coef_frac=COEF_FRAC):
+    def __init__(self, m, taps, oversample=2, in_width=16, out_width=16, coef_frac=COEF_FRAC, *,
+                 stb_max_fanout=None):
+        # stb_max_fanout: a MAX_FANOUT synthesis attribute (Vivado) on the output strobe's register. The strobe is
+        # what a following Fft uses as its clock enable, one net to every register and DSP of the FFT (2458 loads
+        # for the 64-bin bank); with the attribute, synthesis replicates the register. None (default): no attribute.
+        assert stb_max_fanout is None or stb_max_fanout >= 1
+        self.stb_max_fanout = stb_max_fanout
         assert oversample == 2, "only the 2x-oversampled bank is implemented"
         assert m % 2 == 0 and len(taps) % m == 0
         assert max(abs(c) for c in taps) < 1 << (COEF_WIDTH - 1)
@@ -188,7 +194,8 @@ class Pfb(wiring.Component):
         assert levels == self.tree_levels
         v, s = va, sofa
         for n in range(5 + levels):
-            v2 = Signal(name=f"v_d{n}"); s2 = Signal(name=f"sof_d{n}")
+            attrs = {"max_fanout": self.stb_max_fanout} if self.stb_max_fanout and n == 4 + levels else {}
+            v2 = Signal(name=f"v_d{n}", attrs=attrs); s2 = Signal(name=f"sof_d{n}")
             mod.d.sync += [v2.eq(v), s2.eq(s)]
             v, s = v2, s2
         mod.d.comb += [self.stb.eq(v), self.sof.eq(s)]

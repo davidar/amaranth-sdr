@@ -55,7 +55,7 @@ class ChannelBank(wiring.Component):
     out_width: width of the i/q bus.
     """
 
-    def __init__(self, kind=None, out_width=16, *, m=None, taps=None, shift=None):
+    def __init__(self, kind=None, out_width=16, *, m=None, taps=None, shift=None, stb_max_fanout=None):
         if kind is not None:
             assert m is None and taps is None, "give either kind or m + taps"
             m, taps = design_prototype(kind)
@@ -66,7 +66,8 @@ class ChannelBank(wiring.Component):
         self.m, self.taps = m, list(taps)
         self.shift = shift
         self.out_width = out_width
-        self.pfb = Pfb(self.m, self.taps)
+        # stb_max_fanout: Pfb's option (MAX_FANOUT on the strobe that clock-enables the whole FFT); None = none
+        self.pfb = Pfb(self.m, self.taps, stb_max_fanout=stb_max_fanout)
         self.fft = Fft(self.m, 16)
         # Clocks from the input strobe of sample f*D to the strobe of bin 0 of frame f: Pfb, Fft, then one register
         # (scale/saturate/demux). Add k for bin k.
@@ -85,7 +86,8 @@ class ChannelBank(wiring.Component):
         m.d.comb += [
             pfb.i_in.eq(self.i_in), pfb.q_in.eq(self.q_in), pfb.stb_in.eq(self.stb_in),
             # pfb.stb is a register; with a regular input strobe it is high on every clock once the first
-            # frame is out, so the FFT's clock enable is a plain register (Vivado can replicate it).
+            # frame is out, so the FFT's clock enable is a plain register (Vivado can replicate it, but on a congested
+            # design it may leave all of the FFT's loads on one flop: stb_max_fanout asks synthesis to replicate it).
             fft.i_in.eq(pfb.i), fft.q_in.eq(pfb.q), fft.stb_in.eq(pfb.stb), fft.sof_in.eq(pfb.sof),
         ]
         # Bin counter: the bin carried by the FFT output this clock; sof_out forces 0.
