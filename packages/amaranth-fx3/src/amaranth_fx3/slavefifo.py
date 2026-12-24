@@ -333,7 +333,8 @@ class BusMaster(Elaboratable):
 
     def __init__(self, addr_data_tx=0, addr_data_rx=1, addr_ctrl_tx=2, addr_ctrl_rx=3, buffer_words=MAX_WORDS,
                  usb_packet_words=USB_PACKET_WORDS, settle_clks=SETTLE_CLKS, drain_clks=DRAIN_CLKS,
-                 post_wr_clks=POST_WR_CLKS):
+                 post_wr_clks=POST_WR_CLKS, pin_regs=False):
+        self.pin_regs = pin_regs
         self.buf_bits = _log2(buffer_words, "buffer_words")
         self.usb_bits = _log2(usb_packet_words, "usb_packet_words")
         if self.usb_bits > self.buf_bits:
@@ -348,6 +349,30 @@ class BusMaster(Elaboratable):
         self.d_i = Signal(32); self.d_o = Signal(32); self.d_oe = Signal(init=1)
         self.sloe = Signal(init=1); self.slrd = Signal(init=1); self.slwr = Signal(init=1)
         self.pktend = Signal(init=1); self.fifoadr = Signal(2)
+        # Pin registers (pin_regs=True): a second copy of every bus output register, assigned the same value on the
+        # same clock, for the pins alone, while the logic, `probe` and `debug` read the first copy. A register that
+        # also feeds logic cannot sit in the I/O tile (Vivado refuses the IOB placement), so without the copies the
+        # strobes, the address, the data bits the probe reads and the bus turnaround (`sloe`, one register for 32
+        # tristates) are fabric flops whose clock-to-pin time depends on where placement puts them. `pin_t` is the
+        # turnaround per data bit, inverted (1 = high impedance, the I/O tile's tristate register sense), one per pad.
+        # The copies carry keep/dont_touch (synthesis would merge equivalent registers) and IOB. Without pin_regs the
+        # pin_* names are the outputs themselves and there is no pin_t (`d_oe` drives every pad).
+        if pin_regs:
+            K = {"keep": "true", "dont_touch": "true", "IOB": "TRUE"}
+            self.pin_sloe = Signal(init=1, name="pin_sloe", attrs=K)
+            self.pin_slrd = Signal(init=1, name="pin_slrd", attrs=K)
+            self.pin_slwr = Signal(init=1, name="pin_slwr", attrs=K)
+            self.pin_pktend = Signal(init=1, name="pin_pktend", attrs=K)
+            self.pin_fifoadr = Signal(2, name="pin_fifoadr", attrs=K)
+            self.pin_d_o = Signal(32, name="pin_d_o", attrs=K)
+            self.pin_t = Signal(32, name="pin_t", attrs=K)
+            # the first copies too: a synthesis tool may otherwise merge an unmarked register into its marked twin,
+            # which hands the logic loads to the pad copy (Yosys opt_merge does exactly that)
+            for sig in (self.sloe, self.slrd, self.slwr, self.pktend, self.fifoadr, self.d_o):
+                sig.attrs.update({"keep": "true", "dont_touch": "true"})
+        else:
+            self.pin_sloe, self.pin_slrd, self.pin_slwr = self.sloe, self.slrd, self.slwr
+            self.pin_pktend, self.pin_fifoadr, self.pin_d_o = self.pktend, self.fifoadr, self.d_o
         self.rd = [dict(push_data=Signal(32, name=f"rd{j}_push_data"), push_last=Signal(name=f"rd{j}_push_last"),
                         push_en=Signal(name=f"rd{j}_push_en"), local_empty=Signal(name=f"rd{j}_local_empty"),
                         guard_ok=Signal(name=f"rd{j}_guard_ok")) for j in range(2)]
@@ -371,6 +396,18 @@ class BusMaster(Elaboratable):
 
         p = Signal(2)                   # arbitration pointer
         adr = self.fifoadr
+
+        def out(**kv):
+            """Statements setting bus output registers (sloe, slrd, slwr, pktend, d_o, fifoadr), plus their pin copies
+            with pin_regs, in that order after them (without pin_regs: exactly the outputs' own statements)."""
+            st = [getattr(self, k).eq(v) for k, v in kv.items()]
+            if self.pin_regs:
+                for k, v in kv.items():
+                    st.append(getattr(self, "pin_" + k).eq(v))
+                    if k == "sloe":
+                        assert isinstance(v, int), "sloe is only ever set to a constant"
+                        st.append(self.pin_t.eq(0 if v else (1 << 32) - 1))
+            return st
         cnt = Signal(4)                 # settle / drain / post-write counter
         burst = Signal(); first = Signal()
         wcnt = [Signal(self.buf_bits, name=f"wcnt{j}") for j in range(2)]   # words in the FX3's current buffer, per IN thread
@@ -420,7 +457,7 @@ class BusMaster(Elaboratable):
                          self.rd[j]["push_en"].eq(push_en & (ridx == j))]
 
         # ---- outputs: registered; strobes idle and the bus 0 unless a state says otherwise
-        m.d.sync += [self.slrd.eq(1), self.slwr.eq(1), self.pktend.eq(1), self.d_o.eq(0)]
+        m.d.sync += out(slrd=1, slwr=1, pktend=1, d_o=0)
         m.d.comb += self.d_oe.eq(self.sloe)
 
         # READY seen low at any clock since the last read strobe went out (sticky, runs whatever gpif_enb does). We
@@ -441,7 +478,7 @@ class BusMaster(Elaboratable):
                 with m.State("ARB"):
                     with m.If(lready):
                         m.d.comb += select.eq(1)
-                        m.d.sync += [adr.eq(p), cnt.eq(0)]
+                        m.d.sync += out(fifoadr=p) + [cnt.eq(0)]
                         m.next = "SETTLE"
                     with m.Else():
                         m.d.sync += p.eq(next_addr(p))
@@ -456,7 +493,7 @@ class BusMaster(Elaboratable):
                             m.d.comb += [flush.eq(held_v), flush_last.eq(~ready | rdy_low)]
                             m.next = "NEXT"
                         with m.Else():
-                            m.d.sync += [self.sloe.eq(0), burst.eq(wm)]
+                            m.d.sync += out(sloe=0) + [burst.eq(wm)]
                             m.next = "RD_OE"
                     with m.Else():
                         with m.If(ready & w_avail):
@@ -465,7 +502,7 @@ class BusMaster(Elaboratable):
                         with m.Else():
                             m.next = "NEXT"
                 with m.State("RD_OE"):
-                    m.d.sync += self.slrd.eq(0)
+                    m.d.sync += out(slrd=0)
                     m.next = "RD"
                 with m.State("RD"):
                     # ~rdy_low: READY was seen low since the last strobe = that word ended the FX3 buffer. With gpif_enb
@@ -474,27 +511,27 @@ class BusMaster(Elaboratable):
                     # state machine resumes, and a further read would push the held last word without its last flag
                     # (found by the bounded model check in tests/formal, docs/VERIFICATION.md)
                     with m.If(burst & wm & guard_ok & ~rdy_low):
-                        m.d.sync += self.slrd.eq(0)
+                        m.d.sync += out(slrd=0)
                     with m.Else():
                         m.d.sync += cnt.eq(0)
                         m.next = "DRAIN"
                 with m.State("DRAIN"):
                     m.d.sync += cnt.eq(cnt + 1)
                     with m.If(cnt == self.drain_clks - 1):
-                        m.d.sync += [self.sloe.eq(1), cnt.eq(0)]
+                        m.d.sync += out(sloe=1) + [cnt.eq(0)]
                         m.next = "SETTLE"           # re-decide on the same thread: burst, single read or leave
                 with m.State("WR"):
                     with m.If(w_avail & (first | wm)):
                         n = (w_cnt + 1)[:self.buf_bits]
                         m.d.comb += w_ren.eq(1)
-                        m.d.sync += [self.d_o.eq(w_data), self.slwr.eq(0), first.eq(0)]
+                        m.d.sync += out(d_o=w_data, slwr=0) + [first.eq(0)]
                         set_wcnt(n)
                         with m.If(w_last):
                             with m.If((n[:self.usb_bits] == 0) & (n != 0)):
                                 m.next = "PAD"      # would end on a USB packet multiple: PKTEND goes with a pad word
                             with m.Else():
                                 with m.If(n != 0):  # n == 0: the word filled the buffer, which commits by itself
-                                    m.d.sync += self.pktend.eq(0)
+                                    m.d.sync += out(pktend=0)
                                 set_wcnt(0)
                                 m.d.sync += cnt.eq(0)
                                 m.next = "POST"
@@ -502,7 +539,7 @@ class BusMaster(Elaboratable):
                         m.d.sync += cnt.eq(0)
                         m.next = "POST"
                 with m.State("PAD"):
-                    m.d.sync += [self.d_o.eq(0), self.slwr.eq(0), self.pktend.eq(0), cnt.eq(0)]
+                    m.d.sync += out(d_o=0, slwr=0, pktend=0) + [cnt.eq(0)]
                     set_wcnt(0)
                     m.next = "POST"
                 with m.State("POST"):
@@ -536,6 +573,21 @@ FLAT_PORTS = [  # name, dir, width
 ]
 
 
+def bus_pads(m, bus, s):
+    """The pad side of a BusMaster in a flat-port block: the 32 data pads (`s["gpif_d"]`, an IOPort) and the strobe /
+    address outputs (`s["sloe"]` ... `s["fifoadr"]`). Without pin_regs: one 32-bit buffer enabled by `d_oe`. With
+    pin_regs: one buffer per pad, each enabled by its own turnaround register, every output from a pin register."""
+    if not bus.pin_regs:
+        m.submodules.buf = buf = io.Buffer("io", io.SingleEndedPort(s["gpif_d"]))
+        m.d.comb += [bus.d_i.eq(buf.i), buf.o.eq(bus.d_o), buf.oe.eq(bus.d_oe)]
+    else:
+        for k in range(32):
+            m.submodules[f"buf{k}"] = buf = io.Buffer("io", io.SingleEndedPort(s["gpif_d"][k]))
+            m.d.comb += [bus.d_i[k].eq(buf.i), buf.o.eq(bus.pin_d_o[k]), buf.oe.eq(~bus.pin_t[k])]
+    return [s["sloe"].eq(bus.pin_sloe), s["slrd"].eq(bus.pin_slrd), s["slwr"].eq(bus.pin_slwr), s["slcs"].eq(0),
+            s["pktend"].eq(bus.pin_pktend), s["fifoadr"].eq(bus.pin_fifoadr)]
+
+
 class FlatSlaveFifo32(Elaboratable):
     """The whole block with flat ports (FLAT_PORTS), for Verilog flows: `ports()` gives `verilog.convert` its port
     dict. Clocks come in as ports: `gpif_clk`/`gpif_rst` (bus clock and its synchronous reset) and
@@ -544,10 +596,12 @@ class FlatSlaveFifo32(Elaboratable):
     Streams are AXI-stream shaped, 64 bits, first word in [63:32], packets framed by the length field of their first
     word. `bus_error` = {ctrl, data} one-clock pulses per framing error (stream clock). `rename` maps FLAT_PORTS names
     to other Verilog port names (the generated logic is unchanged); `ADDR_*` and the `*_FIFO_SIZE` log2 depths are as
-    in a Verilog parameter list."""
+    in a Verilog parameter list. `pin_regs`: BusMaster's option (the pads get registers of their own, for the I/O
+    tiles; same logic, same pin timing)."""
 
     def __init__(self, DATA_RX_FIFO_SIZE=12, DATA_TX_FIFO_SIZE=12, CTRL_RX_FIFO_SIZE=5, CTRL_TX_FIFO_SIZE=5,
-                 ADDR_DATA_TX=0, ADDR_DATA_RX=1, ADDR_CTRL_TX=2, ADDR_CTRL_RX=3, rename=None):
+                 ADDR_DATA_TX=0, ADDR_DATA_RX=1, ADDR_CTRL_TX=2, ADDR_CTRL_RX=3, rename=None, pin_regs=False):
+        self.pin_regs = pin_regs
         self.sizes = dict(data_rx=DATA_RX_FIFO_SIZE, data_tx=DATA_TX_FIFO_SIZE, ctrl_rx=CTRL_RX_FIFO_SIZE,
                           ctrl_tx=CTRL_TX_FIFO_SIZE)
         self.addrs = dict(addr_data_tx=ADDR_DATA_TX, addr_data_rx=ADDR_DATA_RX, addr_ctrl_tx=ADDR_CTRL_TX,
@@ -576,12 +630,15 @@ class FlatSlaveFifo32(Elaboratable):
         m.submodules.rs_g = FFSynchronizer(s["fifo_rst"], fifo_rst_g, o_domain="gpif", reset_less=True)
         m.submodules.rs_f = FFSynchronizer(s["gpif_rst"], gpif_rst_f, o_domain="fifo", reset_less=True)
 
-        m.submodules.bus = bus = DomainRenamer("gpif")(BusMaster(**self.addrs))
-        m.submodules.buf = buf = io.Buffer("io", io.SingleEndedPort(s["gpif_d"]))
-        m.d.comb += [bus.d_i.eq(buf.i), buf.o.eq(bus.d_o), buf.oe.eq(bus.d_oe),
-                     bus.enb.eq(s["gpif_enb"]), bus.ctl.eq(s["gpif_ctl"]),
-                     s["sloe"].eq(bus.sloe), s["slrd"].eq(bus.slrd), s["slwr"].eq(bus.slwr), s["slcs"].eq(0),
-                     s["pktend"].eq(bus.pktend), s["fifoadr"].eq(bus.fifoadr)]
+        m.submodules.bus = bus = DomainRenamer("gpif")(BusMaster(**self.addrs, pin_regs=self.pin_regs))
+        if not self.pin_regs:
+            m.submodules.buf = buf = io.Buffer("io", io.SingleEndedPort(s["gpif_d"]))
+            m.d.comb += [bus.d_i.eq(buf.i), buf.o.eq(bus.d_o), buf.oe.eq(bus.d_oe),
+                         bus.enb.eq(s["gpif_enb"]), bus.ctl.eq(s["gpif_ctl"]),
+                         s["sloe"].eq(bus.sloe), s["slrd"].eq(bus.slrd), s["slwr"].eq(bus.slwr), s["slcs"].eq(0),
+                         s["pktend"].eq(bus.pktend), s["fifoadr"].eq(bus.fifoadr)]
+        else:
+            m.d.comb += bus_pads(m, bus, s) + [bus.enb.eq(s["gpif_enb"]), bus.ctl.eq(s["gpif_ctl"])]
 
         outs = [OutPath(self.sizes["data_tx"]), OutPath(self.sizes["ctrl_tx"])]
         ins = [InPath(self.sizes["data_rx"]), InPath(self.sizes["ctrl_rx"])]
@@ -746,12 +803,12 @@ def _wrapper(name, variants, addrs, rename):
     return "\n".join(lines)
 
 
-def generate(path, name="fx3_slave_fifo32", variants=((12, 12, 5, 5),), addrs=None, rename=None):
+def generate(path, name="fx3_slave_fifo32", variants=((12, 12, 5, 5),), addrs=None, rename=None, pin_regs=False):
     """Write Verilog for FlatSlaveFifo32: one Amaranth-built core per FIFO-size variant (DATA_RX, DATA_TX, CTRL_RX,
     CTRL_TX log2 depths), named `<name>_d<a>_<b>_<c>_<d>`, plus a wrapper module `name` with the Verilog parameters
     of FLAT_PARAMS that picks the core by a generate-if (an instantiation with sizes that were not built fails at
     elaboration: missing module `<name>_unbuilt_variant`). No source-location attributes, so the text depends only on
-    the design and the tool versions."""
+    the design and the tool versions. `pin_regs`: FlatSlaveFifo32's option."""
     from amaranth.back import verilog
     addrs = dict(addr_data_tx=0, addr_data_rx=1, addr_ctrl_tx=2, addr_ctrl_rx=3, **(addrs or {}))
     rename = dict(rename or {})
@@ -761,7 +818,7 @@ def generate(path, name="fx3_slave_fifo32", variants=((12, 12, 5, 5),), addrs=No
         top = FlatSlaveFifo32(DATA_RX_FIFO_SIZE=v[0], DATA_TX_FIFO_SIZE=v[1], CTRL_RX_FIFO_SIZE=v[2],
                               CTRL_TX_FIFO_SIZE=v[3], ADDR_DATA_TX=addrs["addr_data_tx"],
                               ADDR_DATA_RX=addrs["addr_data_rx"], ADDR_CTRL_TX=addrs["addr_ctrl_tx"],
-                              ADDR_CTRL_RX=addrs["addr_ctrl_rx"], rename=rename)
+                              ADDR_CTRL_RX=addrs["addr_ctrl_rx"], rename=rename, pin_regs=pin_regs)
         out.append(verilog.convert(top, name="%s_d%d_%d_%d_%d" % ((name,) + tuple(v)), ports=top.ports(),
                                    emit_src=False))
     out.append(_wrapper(name, list(variants), addrs, rename))
@@ -777,9 +834,11 @@ def main(argv=None):
     ap.add_argument("--name", default="fx3_slave_fifo32")
     ap.add_argument("--variant", action="append", default=[],
                     help="FIFO-size variant DATA_RX,DATA_TX,CTRL_RX,CTRL_TX (log2 words); repeatable; default 12,12,5,5")
+    ap.add_argument("--pin-regs", action="store_true",
+                    help="drive the pads from copies of the bus registers that can sit in the I/O tiles")
     a = ap.parse_args(argv)
     vs = [tuple(int(x) for x in v.split(",")) for v in a.variant] or [(12, 12, 5, 5)]
-    generate(a.out, a.name, vs)
+    generate(a.out, a.name, vs, pin_regs=a.pin_regs)
 
 
 if __name__ == "__main__":

@@ -461,3 +461,28 @@ def test_icarus_bench(tmp_path):
                        capture_output=True, text=True, timeout=3600)
     print(r.stdout[-4000:])
     assert r.returncode == 0 and "sim-slavefifo: PASS" in r.stdout
+
+
+def test_generate_pin_regs(tmp_path):
+    """pin_regs adds the pad copies (attributes for synthesis) and one buffer per pad; the default text is unchanged."""
+    a, b, c = tmp_path / "a.v", tmp_path / "b.v", tmp_path / "c.v"
+    G.generate(str(a), variants=[(12, 12, 5, 5)])
+    G.generate(str(b), variants=[(12, 12, 5, 5)], pin_regs=False)
+    G.generate(str(c), variants=[(12, 12, 5, 5)], pin_regs=True)
+    assert a.read_text() == b.read_text() and "pin_" not in a.read_text()
+    text = c.read_text()
+    for n in ("pin_sloe", "pin_slrd", "pin_slwr", "pin_pktend", "pin_fifoadr", "pin_d_o", "pin_t"):
+        assert f"reg {n} " in text or f"] {n} " in text, n
+    assert text.count('(* IOB = "TRUE" *)') >= 7 and text.count("dont_touch") >= 7
+    assert all(f"buf{k} " in text for k in range(32))
+
+
+@pytest.mark.skipif(not (shutil.which("iverilog") and shutil.which("vvp")), reason="Icarus not installed")
+def test_icarus_bench_pin_regs(tmp_path):
+    import sys
+    env = dict(os.environ, SIM_DIR=str(tmp_path / "sim"), PYTHON=sys.executable, PIN_REGS="1")
+    r = subprocess.run(["sh", os.path.join(PKG, "bench", "sim-slavefifo.sh")], env=env,
+                       capture_output=True, text=True, timeout=3600)
+    print(r.stdout[-4000:])
+    assert r.returncode == 0 and "sim-slavefifo: PASS" in r.stdout
+    assert "pin_t" in (tmp_path / "sim" / "fx3_slave_fifo32.v").read_text()
