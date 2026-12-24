@@ -14,6 +14,7 @@ import pytest
 
 from . import cryptol, sby
 from .proofs import (PROOFS, run_proof, _pfb, _logenc, _crc16, _halfband, _fft, _premix, _nco, _blerx_budget,
+                     _blerxbank_link, _blerxbank_sched,
                      _blerx_link, BLE_LINK, FCS, HALFBAND, LOGENC, NCO, PREMIX)
 
 pytestmark = pytest.mark.formal
@@ -297,3 +298,61 @@ def test_fcs_and_logenc_specs_match_the_python_models():
     assert [int(g, 16) for g in got] == [log_encode_np(v) for v in levels]
     out = cryptol.run(FCS, [":prove appendedFcsGivesZero"]) + cryptol.run(LOGENC, [":prove monotonic", ":prove bounded"])
     assert sum(line.strip() == "Q.E.D." for line in out) == 3
+
+
+# BleRxBank (the folded receiver): the same specification mutants, each caught at the claim it breaks in
+# blerxbank_link.sv (the state the bank writes back for the bin, or the events at its outputs).
+BANK_LINK_MUTANTS = {
+    "crc_polynomial": (LINK_MUTANTS["crc_polynomial"][0], "h_crc == rev24(s_crc)"),
+    "whitening_tap": (LINK_MUTANTS["whitening_tap"][0], "h_wl == s_lfsr"),
+    "length_rule": (LINK_MUTANTS["length_rule"][0], "s_ok"),
+    "bit_order": (LINK_MUTANTS["bit_order"][0], "s_part"),
+    "abort_ignored": (LINK_MUTANTS["abort_ignored"][0], "h_search == !s_inf"),
+    "abort_reports_end": (LINK_MUTANTS["abort_reports_end"][0], "(eof && tag == B) == se2"),
+}
+
+
+def _failed_claims(r, props):
+    lines = (sby.PROPS / props).read_text().splitlines()
+    where = re.findall(rf"[Aa]ssert[^\n]*?{re.escape(props)}:(\d+)\.(\d+)-\d+\.(\d+)", r.tail)
+    return {lines[int(n) - 1][int(c0) - 1:int(c1)] for n, c0, c1 in where}
+
+
+@needs_saw
+@pytest.mark.parametrize("name", BANK_LINK_MUTANTS)
+def test_mutant_blerxbank_link(name, tmp_path):
+    """Link.md with one thing changed: BleRxBank must no longer match it, at the expected claim."""
+    replace, claim = BANK_LINK_MUTANTS[name]
+    ils, d, v = _blerxbank_link(replace=replace)
+    # depth 60: a visit of the bin every 3 clocks, a sync takes 3 visits, and the length rule acts on the 16th bit
+    # after it (step 57). yices: z3 needs over 4 minutes to reach step 23 here.
+    r = sby.run("bank_" + name, ils, "blerxbank_link.sv", "blerxbank_link", mode="bmc", engine="smtbmc yices",
+                depth=60, defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
+    failed = _failed_claims(r, "blerxbank_link.sv")
+    assert any(claim in f for f in failed), f"mutant {name} failed {failed}, expected the claim {claim!r}"
+
+
+# what a stale read of the bin's state breaks: the state written back, or what the outputs report
+BANK_STATE_CLAIMS = ("h_search == !s_inf", "h_crc", "h_wl", "h_bit", "h_byte", "h_len", "h_in_crc", "h_ccnt", "h_mism",
+                     "s_part", "== vis3", "== sb2", "== sd2", "== se2", "== sc2", "== sofx1", "start_rssi", "== ab4",
+                     "s_ok", "s_byte_v", "!s_inf")
+
+
+@needs_saw
+def test_blerxbank_link_needs_three_clocks(tmp_path):
+    """A bin that comes back 2 clocks after its last visit reads its state before the last write: BleRxBank then
+    leaves the specification (the 3-clock rule of amaranth_dsp.fold, which the 30-bin bank meets with margin)."""
+    ils, d, v = _blerxbank_link()
+    r = sby.run("bank_gap2", ils, "blerxbank_link.sv", "blerxbank_link", mode="bmc", engine="smtbmc z3", depth=40,
+                defines=dict(d, GAP2=1), verilog=v, workdir=tmp_path / "m", timeout=600)
+    assert r.status == "FAIL", r.status
+    failed = _failed_claims(r, "blerxbank_link.sv")
+    assert any(c in f for f in failed for c in BANK_STATE_CLAIMS), f"failed {failed}"
+
+
+def test_blerxbank_sched_needs_three_clocks(tmp_path):
+    ils, d = _blerxbank_sched(gap=2)
+    r = sby.run("sched_gap2", ils, "blerxbank_sched.sv", "blerxbank_sched", mode="bmc", engine="abc bmc3", depth=40,
+                defines=d, workdir=tmp_path / "s", timeout=600)
+    assert r.status == "FAIL", r.status

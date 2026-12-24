@@ -19,6 +19,9 @@ First release, split out of a private SDR project.
   integer rewriting of `BleRx`'s sums, one multiplier. Per bin the same syncs, bytes, ends, CRC verdicts and RSSI
   as a `GuardedBleRx` (or `BleRx`) on that bin, in the same clocks. Yosys (xc7): about 2,500 LUT, 3,900 FF, 7 RAMB36,
   1 DSP, against about 25,900 LUT and 58 RAMB18 for 29 `GuardedBleRx`.
+  Formally proved, for every bin and any interleaving of bins, to follow the link-layer specification
+  `spec/Link.md` as `BleRx` does, with its per-bin memories' read/write schedule proved on its netlist
+  (`formal/`, `blerxbank_link`, `blerxbank_sched`, `binstate_entry`).
 - `BleTx`: LE 1M GFSK modulator at 60 MS/s (Gaussian BT 0.5, h 0.5) with CRC-24 and whitening: a `BleFramer` in
   front of `amaranth_dsp.gfsk.GfskMod` (the symbol engine moved there and was made generic; output unchanged clock
   for clock, held by golden traces of the earlier code).

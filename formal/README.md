@@ -3,12 +3,12 @@
 SymbiYosys model checks of DSP, BLE and 802.15.4 blocks against their exact models. Each proof builds the block with
 Amaranth, converts it to RTLIL, and checks it against a SystemVerilog property module in `props/` (`sby.py` writes
 the `.sby` file). Needs `sby`, `yosys` (with `yosys-abc`) and `z3` on PATH (`HDL_BIN=dir` puts a tool prefix first);
-The proofs against Cryptol specifications (`blerx_link`, `premix`, `nco_table`, `halfband_*`,
+The proofs against Cryptol specifications (`blerx_link`, `blerxbank_link*`, `premix`, `nco_table`, `halfband_*`,
 `logenc_*`, `crc16_byte`) need `saw` ([SAW](https://github.com/GaloisInc/saw-script), whose release bundles
 Cryptol); tests that need a missing tool are skipped, or fail if `FORMAL_REQUIRE_TOOLS` is set, as it is in CI.
 
 ```
-python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (49 tests, ~5 min; 7 without saw)
+python -m pytest -m formal formal -q      # the cheap proofs and one failing mutant per property file (60 tests, ~8 min; 10 without saw)
 python -m formal.proofs                   # list every proof
 python -m formal.proofs NAME [NAME ...]   # run some (or 'all', 'cheap'); one JSON line each
 ```
@@ -27,6 +27,10 @@ running beside them.
 | premix | `Premix(-1)`: every output sample == `mix` of the Cryptol specification `packages/amaranth-dsp/spec/Premix.md` (table, both products, sums, floor to 16 bits), 3 clocks after its input | any samples, any strobe pattern | smtbmc yices | 0.4 s | PROVED |
 | nco_table | `TunableDdc`'s oscillator (phase accumulator, quarter-wave table RAM, choice by quarter): the cosine and sine of every sample == `oscillator` of the Cryptol specification `packages/amaranth-dsp/spec/Nco.md` | any strobe pattern, any increment | smtbmc yices | 4 s | PROVED |
 | blerx_link | `BleRx` after sync (front end cut): dewhitening, bytes, length, CRC-24, `abort` == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`), whose invariant `valid` holds | any bits, any timing, any abort | smtbmc z3, k=4 | 0.7 s | PROVED |
+| blerxbank_link | `BleRxBank` (the folded receiver, `guard=True`), its link stage for any bin: the per-bin state it writes back, and the bytes and ends (with CRC verdict) at its outputs, == the Cryptol specification `packages/amaranth-ble/spec/Link.md` (`tick`, invariant `valid`) stepped on that bin's visits, with the bank's sync commit as `start` and its guard as `abort`; sof (with the deciding sample's rssi) on the next visit, and the abort lane, exactly when they should be. Cut at clock 22; the link RAM's read data comes from a one-entry RAM model of the bin | any bits, any sync decisions, any interleaving of bins that brings a bin back >= 3 clocks later, any configuration | smtbmc z3, k=8 | 4 s | PROVED (2 clocks: FAIL) |
+| blerxbank_link_noguard | same, `BleRxBank(guard=False)` | same | smtbmc z3, k=8 | 2.7 s | PROVED |
+| blerxbank_sched | `BleRxBank`'s three per-bin memories (front state, correlator rows, link state), on its netlist with their read data free: reads and writes of every entry alternate, read first | any input; a bin comes back >= 3 clocks after its last strobe | abc pdr | 5 s | PROVED (2 clocks: FAIL) |
+| binstate_entry | `amaranth_dsp.fold.BinState` as the bank instantiates it (LINK layout, 30 entries): every entry is a register with BinState's port timing, the model `blerxbank_link` uses | any use of the ports | abc pdr | 34 s | PROVED |
 | blerx_budget27 | `BleRx` schedule: strobes >= 27 clocks apart never hit a running CORDIC, never restart the correlator, never overwrite the sample before the correlator's tag capture | any input | abc pdr | 2.8 s | PROVED (26 clocks: FAIL, the budget is exactly 27) |
 | fft12_ctrl, fft30_ctrl | `Fft(N)` stb/sof pipeline == a delay-line model | any stb pattern, on-grid sof | abc pdr | 25 s / 15 min | PROVED |
 | fft12_anysof43 / 44 | `Fft(12)`: sof_out right again R strobes after an off-grid sof_in | any sof | abc bmc3 | 1.6 s / 25 min | FAIL (43) / bounded 61 (44) |
@@ -39,7 +43,10 @@ Mutants that must FAIL (`test_formal.py`): Pfb latency +1, Fft latency -1, the l
 mantissa bits, the FCS specification with another generator, the Halfband specification with one thing changed (a weight, the rounding, the clamp, the delay, the phase), the BLE specification with one thing
 changed (CRC polynomial, whitening tap, length rule, bit order), the Premix specification with one thing changed
 (two table entries, the conjugate, the scaling, the table wrap) or stepped at 59 instead of 1, the NCO specification with one thing
-changed (a table entry, the backwards table index, a sign, a swap, the first angle), BleRx budget 26 clocks.
+changed (a table entry, the backwards table index, a sign, a swap, the first angle), BleRx budget 26 clocks,
+BleRxBank against the BLE specification mutants (CRC polynomial, whitening tap, length rule, bit order, abort ignored,
+abort reporting an end; each at the claim it breaks), and BleRxBank with a bin coming back after 2 clocks, both for
+the link stage and for the memory schedule.
 
 ## Specifications in Cryptol
 
@@ -48,7 +55,7 @@ property file:
 
 | proof | specification | what is taken from it |
 |---|---|---|
-| blerx_link | `packages/amaranth-ble/spec/Link.md` | the receiver's per-clock step `tick` and its invariant `valid` |
+| blerx_link, blerxbank_link* | `packages/amaranth-ble/spec/Link.md` | the receiver's per-clock step `tick` and its invariant `valid` |
 | crc16_byte | `packages/amaranth-ieee802154/spec/Fcs.md` | `crcByte` |
 | halfband_b* | `packages/amaranth-dsp/spec/Halfband.md` | the per-clock step `tick`, and the two halves of `between`: `weighted` and `finish` |
 | logenc_w* | `packages/amaranth-dsp/spec/LogEncode.md` | `logEncode` |

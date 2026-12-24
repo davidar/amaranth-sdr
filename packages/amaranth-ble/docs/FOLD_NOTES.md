@@ -55,11 +55,34 @@ abort flags) is compared per bin, clock for clock (offset 0 for every kind of ev
 
 ## Formal
 
-`BleRx` is proved against `spec/Link.md` (`formal/`, `blerx_link`). The fold has not been re-proved. The link-stage
-update is a function from (state read from RAM, this sample's slice and sync inputs) to (state written, events), so
-a proof with the state as a free input against `tick` is possible in principle (one instance, the bin a free
-input); it has not been written. What holds today: the link-stage logic follows `BleRx`'s bit machine line by line,
-and the bench compares every event of both, clock for clock, on frames, rule-breaking headers and noise.
+Three proofs in `formal/` (README there for times and engines) tie the fold to the same specification as `BleRx`,
+`spec/Link.md`:
+
+- `blerxbank_link` (k-induction): the bank is cut at clock 22, where the link stage begins, so the detector's
+  values, the sliced bit, the sample phase, the valid / bin / hold bits and the configuration are free on every
+  clock. The link RAM's read data is cut too, and comes from a one-entry RAM for a bin B chosen by the solver (so
+  every bin), driven by the bank's own read and write ports; every other entry reads as anything. The
+  specification's `tick` is called once per visit of B, with the bank's sync commit as `start`, a visit outside the
+  search at the target sample phase as a bit, and the guard (or a held visit) as `abort`. Claimed every clock: the
+  state the bank writes back for B is the specification's (searching exactly when it is not in a packet; LFSR, CRC,
+  counters, length, CRC phase, mismatch and the byte so far in a packet), its invariant holds, bytes and ends with
+  their CRC verdict appear at the outputs for B exactly when the specification reports them, sof for B comes on the
+  first visit after a commit unless that one is held, with the deciding sample's rssi, and the abort lane fires
+  exactly when the guard aborted. Proved for `guard=True` and `guard=False`. The search itself (candidate, best
+  metric, commit) has no specification, as for `BleRx`; the bench compares it.
+- `binstate_entry` (PDR): `BinState` as the bank instantiates it is that one-entry RAM for every entry: a read
+  returns the last write before the read's clock, or the initial state.
+- `blerxbank_sched` (PDR): on the bank's netlist, with the read data of all three per-bin memories free (so the
+  sample phase that picks a correlator row is anything), reads and writes of every entry alternate, read first,
+  whenever a bin comes back no sooner than 3 clocks after its last strobe. With the pipeline a chain of registers,
+  every read therefore returns what the bin's previous visit wrote: `check_schedule`'s rule, proved on the netlist
+  instead of asserted from the stage numbers.
+
+Both schedule-dependent proofs fail when a bin may come back after 2 clocks (the link proof at "a commit only
+outside a packet": the bank commits from the state before the previous visit's write). The specification
+mutants that `BleRx` must fail, `BleRxBank` fails too, each at the claim it breaks. Not proved: the guard's rules
+themselves (shared with `GuardedBleRx` through guard.py, compared by the bench), and the front state and correlator
+rows' contents (no specification; the bench compares every sync and its rssi with `BleRx`).
 
 ## Cost
 
