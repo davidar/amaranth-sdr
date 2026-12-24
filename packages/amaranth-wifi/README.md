@@ -79,7 +79,8 @@ word stream:
 |---|---|---|
 | `WifiApRx(block, nblk, debug, ap_ports, opcode=0x41, source=52)` | NCO, detector, address table, candidate gate | [docs/APRX_NOTES.md](docs/APRX_NOTES.md) "Commands", "Words" |
 | `WifiApRx(..., csi=True, csi_opcode=0x40, csi_source=53, csi_en_reset=1)` | the reports: enable/label, SNR / CFO record gate, rate limiter (the CSI receiver's fields) | [docs/APRX_NOTES.md](docs/APRX_NOTES.md) "Channel-state reports"; record format [docs/WIFI_NOTES.md](docs/WIFI_NOTES.md) "CSI record as packet words", "Record gate" |
-| `WifiAp(..., rx_opcode, rx_source, opcodes=(0x45, 0x46, 0x47), source=50, csi, csi_opcode, csi_source)` | channel, addresses, timing, control; TX data and header; the receiver's reports | `ap.py` docstring |
+| `WifiApRx(..., rotator="cordic", max_rate=54)` | build options: a table-and-multiplier rotator (fewer LUTs, more DSP48, same sensitivity) and a cap on the rates decoded (smaller Viterbi and demapper) | [docs/APRX_NOTES.md](docs/APRX_NOTES.md) "Build options" |
+| `WifiAp(..., rx_opcode, rx_source, opcodes=(0x45, 0x46, 0x47), source=50, csi, csi_opcode, csi_source, rx_rotator, rx_max_rate)` | channel, addresses, timing, control; TX data and header; the receiver's reports | `ap.py` docstring |
 | `WifiCsi(block, nblk, debug, en_reset, opcode=0x40, source=53)` (deprecated) | NCO increment, detector gate, enable/label, SNR / CFO record gate, rate limiter | [docs/WIFI_NOTES.md](docs/WIFI_NOTES.md) |
 
 `WifiTx`, `DsssRx` and `DsssTx` have plain ports (byte streams, arm/start, event pulses) and no command decoder.

@@ -12,13 +12,14 @@ Files:
 |---|---|
 | `aprx_fixed.py` | Bit-exact model. This is the specification. `receiver()` runs a stream; `emitted_words()` gives the words. |
 | `aprx.py` | RTL. `WifiApRx` has the command decoder, the front end, the sample buffer, and `ApProc` (acquisition, symbols, Viterbi, bytes, MAC rules). |
-| `aprxvit.py` | `ViterbiRt`: K=7 decoder, 64 ACS per clock, traceback runs beside the ACS. |
+| `aprxvit.py` | `ViterbiRt`: K=7 decoder, 64 ACS per clock (fewer with `acs=`, "Build options"), traceback runs beside the ACS. |
+| `aprxrot.py` | The `rotator="mult"` units: `TableRotator`, `SerialCordic`, `MagApprox` ("Build options"). |
 | `aprx_sim.py` | 60 MS/s test streams. Carrier offset and clock offset come from one ppm error, as for a real transmitter. |
 | `aprxsweep.py` | AWGN sensitivity sweep of the model, all rates. |
 | `aprxlat.py` | Latency from the last OFDM sample to `rx_end`, measured on the Verilated RTL. |
 | `aprxair.py` | Air recordings through the model, beside `model.py`. |
 | `vaprx/` | Verilator harness: `build.py`, `main.cpp` (words, rx_end events, CCA edges, debug records), `run.py`. |
-| `test_aprx.py`, `test_aprxvit.py` | Tests. Without the slow mark they run the model and the pysim Viterbi (about 1.5 min). With it they run the Verilated RTL. |
+| `test_aprx.py`, `test_aprxvit.py`, `test_aprxrot.py` | Tests. Without the slow mark they run the model and the pysim Viterbi (about 1.5 min). With it they run the Verilated RTL. |
 
 The PHY behaviour comes from IEEE Std 802.11-2024 clause 17 (OFDM PHY). Timing comes from clause 19.4.4 (ERP):
 aSIFSTime is 10 µs and aSignalExtension is 6 µs (Table 19-25). The MAC rules come from clause 10. Clause numbers are
@@ -107,7 +108,7 @@ The word is `[31:26] source, [25:24] kind, [23:0] payload`; the source tag is a 
 | 3 | 1 | [23:16] gain tag (input `gain`); [15:0] log2 of the LTF power, 1/256 units |
 | … | 1 | PSDU bytes, three per word, first byte in [7:0], zero-padded at the end; none for HT |
 | n−1 | 1 | End timestamp: one sample past the last OFDM sample, from LENGTH |
-| n | 2 | EOF: [23] FCS ok, [22] to us, [21] ACK due, [20] group, [19] truncated, [18] HT, [17] clip in any fetched window, [16] buffer overflow, [15:14] address slot, [11:0] bytes sent |
+| n | 2 | EOF: [23] FCS ok, [22] to us, [21] ACK due, [20] group, [19] truncated, [18] HT, [17] clip in any fetched window, [16] buffer overflow, [15:14] address slot, [12] rate above `max_rate` (not decoded, "Build options"), [11:0] bytes sent |
 
 The status record is kind 3: 10 words, each `[23:21] index & 7, [20] bank (index >= 8), [15:0] counter`, in this
 order: frames, FCS ok, L-SIG failures, weak (acquisition gate), candidate drops, truncated, overflows, HT, then bank 1:
@@ -350,6 +351,137 @@ Yosys 0.72 `synth_xilinx -flatten`, xc7 (LUT counts run high against Vivado; DSP
 - `csi=False` netlists are unchanged: the RTLIL of `WifiApRx()`, `WifiApRx(ap_ports=True)` and `WifiAp()` is
   byte-identical to before the option, src attributes stripped.
 
+## Build options: resources against rates and precision
+
+The default receiver decodes all eight rates at the precision in "Sensitivity". Two constructor options make it
+smaller where a design can give something up. Both are off by default, and with both at their defaults the netlists
+(`WifiApRx()` with and without `ap_ports` and `csi`, `WifiAp()`) are byte-identical to a build without the options,
+src attributes stripped. The model follows both (`aprx_fixed.Cfg(rotator=, max_rate=)`), and the RTL matches it
+word for word.
+
+- **`rotator="mult"`** (default `"cordic"`) moves the rotations onto DSP multipliers and a sine/cosine table. It saves
+  LUTs and flip-flops for 6 DSP48 and one RAMB36. Sensitivity is unchanged within the sweep's resolution.
+- **`max_rate=N`** (6, 9, 12, 18, 24, 36, 48 or 54, default 54) decodes rates up to N Mbit/s. The Viterbi decoder
+  and the demapper shrink to match. Rates up to N decode exactly as in the default receiver. A frame above N is
+  reported but not decoded, so the BSS's rate set has to stay at or below N (Supported Rates in the beacon, the
+  clients' rate choice).
+
+`WifiAp` passes them through as `rx_rotator` and `rx_max_rate`.
+
+### Prior art
+
+- Open designs do the same jobs with other trades:
+  - OpenOFDM (on which openwifi's receiver is built) estimates phase with an arctangent lookup table and rotates
+    with a lookup table, and says it chose tables over CORDIC for both (its documentation, "Verilog Hierarchy");
+  - Wu et al. (2018) use dual-mode CORDICs in an FPGA WLAN receiver, as the default here does.
+- Folding a K=7 Viterbi decoder's add-compare-select units over several clocks is the standard area trade:
+  - one study (Southampton) found about 5/8 of the state-parallel throughput per unit at eight or more ACS;
+  - US patent 7,203,718 reports ACS area down about 3x but the decoder only about 1.8x, because traceback does
+    not fold;
+  - 802.11a/g at 20 MHz needs 216 trellis steps per 4 µs symbol at 54 Mbit/s but only 24 at 6 Mbit/s, so a receiver
+    that never sees the top rates has room to fold.
+- No code was taken from any of these. The units here follow the existing model's arithmetic.
+
+### rotator="mult"
+
+The CORDIC (20 iterations, a 34-bit datapath, 2.6k LUT and 2.3k FF on its own, plus the multiplexers that share it)
+does three kinds of job. Each moves to a smaller unit (`aprxrot.py`):
+
+| Job (CORDIC tag) | Per frame / symbol | `rotator="mult"` |
+|---|---|---|
+| Rotate the 48 data values by −φ (0x40+n) and the 4 pilots by the slope (0x24-0x27) | 52 per symbol | `TableRotator`: K·(x + jy)·e^{jz} with a 1024-entry table of round(K·2^16·cos, sin) in one RAMB36 and 4 DSP products, latency 3. The table carries the CORDIC gain K, so the demapper thresholds stay as they are. The phase rounds to 10 bits: at most 0.18° of phase error, an error vector 50 dB down. |
+| Angles: coarse CFO (0x20), fine CFO (0x21), pilot phase (0x22) | 3 per candidate, 1 per symbol | `SerialCordic`: vectoring, one iteration per clock, bit-exact to the pipelined CORDIC, result after the same 21 clocks. The CFO estimates and timing do not change. |
+| Magnitudes: LTF correlation (0x00-0x1F, 288 per candidate for the argmax), mean \|H\| for the report (0x30, csi=True) | 288 per candidate | `MagApprox`: max(L, L − L/8 + S/2) with L, S the larger and smaller of \|x\|, \|y\|; −3.0 % to +0.8 % of \|x + jy\|, mean 0.994. The argmax rarely moves. With csi=True the report's log-mean offset follows the mean gain (`MEANLOG_OFF_MAG`). |
+
+Units alone (Yosys, as below): the CORDIC 2581 LUT / 2284 FF; TableRotator 94 LUT / 156 FF / 8 DSP / 1 RAMB36;
+SerialCordic 516 LUT / 114 FF; MagApprox 207 LUT / 88 FF. The rest of the saving comes from the multiplexers and
+pipeline registers around the shared CORDIC.
+
+### max_rate=N
+
+- **Viterbi:** `ViterbiRt(acs=)` folds each trellis step over 64/acs clocks. Earlier groups wait in a second metric
+  bank, and all 64 metrics commit together, so decisions and bits are those of the full decoder.
+
+  | max_rate | 54 | 36, 48 | 18, 24 | 9, 12 | 6 |
+  |---|---|---|---|---|---|
+  | ACS per clock | 64 | 32 | 16 | 8 | 4 |
+  | clocks per symbol used | 216 of 480 | 288 or 384 | 216 or 288 | 216 or 288 | 384 |
+  | ViterbiRt LUT / FF | 4621 / 1203 | 3037 / 1748 | 1948 / 2021 | 1509 / 2158 | 1185 / 2227 |
+
+  The flip-flops grow because the second metric bank is registered.
+
+- **Demapper:** 64-QAM is dropped below 48 Mbit/s and 16-QAM below 18 Mbit/s. The soft-value RAM and the
+  deinterleaver ROM shrink with them.
+- **A frame above N:** after the L-SIG (rate nibble and parity) the receiver sends the header words, the end
+  timestamp and an EOF with bit 12 set, no bytes, FCS bad, `to us` and `group` clear, so it never gets an ACK. It
+  stays busy, with CCA held, until the frame's end from LENGTH, as it does for an HT frame, so the data symbols are
+  not taken for a new frame. `rx_end` still pulses with the EOF word. With csi=True the frame still gets its report
+  (L-SIG, H, SNR, CFO; no PSDU bytes).
+- **Latency:** from the last sample to `rx_end` it grows with the fold on short frames, where acquisition and the
+  back end overlap (`aprxlat.py --max-rate N`, clocks, the worst over 14-1500 bytes):
+
+  | Rate | default | `max_rate=24` | `max_rate=12` | `max_rate=12, rotator="mult"` | `rotator="mult"` |
+  |---|---|---|---|---|---|
+  | 6 | 635 | 674 | 762 | 726 | 599 |
+  | 9 | 646 | 734 | 910 | 822 | 610 |
+  | 12 | 800 | 914 | 1210 (10.1 µs) | 1119 | 647 |
+  | 18 | 943 | 1142 (9.5 µs) | | | 816 |
+  | 24 | 932 | 1082 | | | 805 |
+  | 36 | 1171 | | | | 1080 |
+  | 48 | 1192 (9.9 µs) | | | | 1101 |
+  | 54 | 1171 | | | | 1080 |
+
+  The worst case of any build stays within about 0.2 µs of the default's 9.9 µs, so the ACK budget in "Latency"
+  holds. `rotator="mult"` is 36 to 150 clocks faster: its rotator has latency 3 against the CORDIC's 21.
+
+### Cost
+
+Yosys 0.72 `synth_xilinx -flatten`, xc7, WifiApRx alone. Yosys LUT counts run about 1.5x Vivado's; DSP and block
+RAM hold. LUTRAM (155) and SRL (492) do not change.
+
+| Build | LUT | FF | DSP48 | RAMB36 | RAMB18 | CARRY4 |
+|---|---|---|---|---|---|---|
+| default | 27577 | 18563 | 61 | 5 | 9 | 3835 |
+| `rotator="mult"` | 25482 | 16544 | 67 | 6 | 9 | 3143 |
+| `max_rate=48` | 26028 | 19109 | 61 | 5 | 9 | 3418 |
+| `max_rate=36` | 25156 | 19071 | 60 | 4 | 9 | 3350 |
+| `max_rate=24` | 23989 | 19344 | 60 | 4 | 9 | 3142 |
+| `max_rate=12` | 22822 | 19413 | 59 | 4 | 8 | 3010 |
+| `rotator="mult", max_rate=24` | 21879 | 17325 | 66 | 5 | 9 | 2452 |
+| `rotator="mult", max_rate=12` | 21130 | 17394 | 65 | 5 | 8 | 2322 |
+| `rotator="mult", max_rate=6` | 20578 | 17381 | 65 | 5 | 8 | 2257 |
+| `csi=True` | 28495 | 18934 | 61 | 5 | 10 | 3910 |
+| `csi=True, rotator="mult"` | 26397 | 16915 | 67 | 6 | 10 | 3217 |
+| `WifiAp()` | 40624 | 28771 | 98 | 7 | 15 | 5133 |
+| `WifiAp(rx_rotator="mult", rx_max_rate=24)` | 34727 | 27533 | 103 | 7 | 15 | 3749 |
+
+- `rotator="mult"` saves 2.1k LUT and 2.0k FF for 6 DSP48 and one RAMB36.
+- `max_rate=24` saves 3.6k LUT. The FF count rises 0.8k (the second metric bank).
+- Both together save 5.7k LUT (21 %) and 1.2k FF. In `WifiAp` the saving is 5.9k LUT (15 % of the access point).
+- Below 24 Mbit/s the gains are small: the front end, the correlator, the FFT and the buffers do not depend on the
+  rate.
+
+### Sensitivity
+
+A paired AWGN sweep: the "Sensitivity" conditions (1000-byte frames, ±25 ppm, the 60 MS/s chain, the real floor
+window) with 100 frames per point in 1 dB steps. Each stream goes through both models, so the noise and offsets
+are the same for both:
+
+| rate (Mbit/s) | 6 | 9 | 12 | 18 | 24 | 36 | 48 | 54 |
+|---|---|---|---|---|---|---|---|---|
+| default, 90 % point (dB) | 3.72 | 4.82 | 6.73 | 8.94 | 11.67 | 15.10 | 18.94 | 20.96 |
+| `rotator="mult"` (dB) | 3.71 | 4.82 | 6.72 | 8.94 | 11.65 | 15.10 | 18.94 | 20.96 |
+| frames passed over the sweep, default / mult | 595 / 596 | 657 / 657 | 591 / 590 | 659 / 660 | 716 / 716 | 752 / 748 | 767 / 767 | 677 / 678 |
+
+- `rotator="mult"` is within 0.02 dB of the default at every rate. The largest difference at any one point is 4 of
+  100 frames, at 54 Mbit/s and 24 dB, and it goes both ways.
+- `max_rate=N` costs nothing at the rates it keeps: it does not change their arithmetic, and the model's frames up to
+  N are bit-exact with the default receiver's.
+- The bit-exact model stands for the RTL here, as in "Sensitivity". The Verilated builds match it word for word at
+  30 and 10 dB (tests).
+
+Reproduce: `aprxsweep --rotator mult` runs the mult model through the same sweep as "Sensitivity".
+
 ## Resources (Yosys synth_xilinx, xc7, not Vivado)
 
 WifiApRx at the default floor window, with its own WifiFront:
@@ -383,7 +515,15 @@ receiver and the DSSS receiver.
   - the MAC rules (data, broadcast, bad FCS, QoS No-Ack);
   - the word layout.
 - `test_aprxvit.py` (pysim, about 40 s) checks ViterbiRt against the model over 24 to 700 steps, with gappy input
-  and back-to-back runs.
+  and back-to-back runs, and each folded decoder (`acs=32, 16, 8, 4`).
+- `test_aprxrot.py` checks the `rotator="mult"` units against their models, the table rotator against the CORDIC,
+  and the serial CORDIC bit for bit against the pipelined one.
+- The build options:
+  - fast: the model at all rates with `rotator="mult"`, and with `max_rate=24` and `max_rate=12`;
+  - slow, Verilated against the model at 30 and 10 dB: `rotator="mult"`, `max_rate=24`, and both with
+    `max_rate=12`;
+  - slow: HT frames and a 1500-byte 54 Mbit/s frame with `rotator="mult"`, and `csi=True` with `rotator="mult"`
+    alone and with `max_rate=24` (`test_apcsi.py`).
 - `pytest tests/test_aprx.py -m slow` builds the Verilator model (about 2 min the first time, cached in
   `<build root>/vaprx/`, see `_vtools.py`) and compares RTL words with model words:
   - all rates at 30, 12 and 8 dB, ±20 to 25 ppm;
