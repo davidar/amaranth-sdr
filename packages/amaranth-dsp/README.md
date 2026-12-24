@@ -15,6 +15,8 @@ bit for bit.
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |
 | `amaranth_dsp.fft` | `Fft` | Streaming FFT, one sample in and one bin out per clock, n any product of 2, 3, 4 and 5 |
 | `amaranth_dsp.channelbank` | `ChannelBank` | One channeliser bank (`Pfb` + `Fft` + scale + demultiplexer): a shared i/q bus and one strobe per bin, ready for one receiver per bin |
+| `amaranth_dsp.fold` | `BinState`, `TagDecoder` | Folding: one pipelined datapath serving every bin of a bank in turn, per-bin state in RAM, tagged events back to per-slot strobes |
+| `amaranth_dsp.foldsim` | | Verification harness for a folded block: N one-channel references and the fold on one bank bus, event streams compared per bin |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
 | `amaranth_dsp.logenc` | `log_encode` | 8-bit log code, 8 codes per octave of power (Amaranth and numpy versions); defined in [`spec/LogEncode.md`](spec/LogEncode.md) (literate Cryptol), against which it is formally proved |
 | `amaranth_dsp.nco` | `NcoMix` | Complex multiply by a 32-bit-phase NCO (TunableDdc's quarter-wave table), mixer or derotator, loadable start phase |
@@ -32,7 +34,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 113 tests, about 70 s
+python -m pytest -q                    # 118 tests, about 2 minutes
 ```
 
 ```python
@@ -156,6 +158,30 @@ fill idle clocks of a shared output. A 32-bit `cmd`/`cmd_stb` port sets the inte
 layout (a constant 6-bit tag in [31:26], kind, slot label, peak and mean codes, rail fraction) and the scale are
 in `docs/BANDPOWER_NOTES.md`.
 
+#### Folding: `BinState(layout, depth)`, `TagDecoder(slot_bins, lanes, payload)`, `foldsim`
+
+A `ChannelBank` delivers its bins as one time-multiplexed bus, one bin per clock, bin k every m clocks. A receiver
+per bin latches one clock in m. A *folded* receiver instead runs one fully pipelined datapath at one (bin, sample)
+per clock and keeps what a one-channel receiver holds in registers in RAM, one entry per bin
+(`docs/FOLD_NOTES.md`). The helpers are modulation-independent:
+
+- `BinState(layout, depth, init=0)`: per-bin registers in a simple dual-port RAM, fields named by an
+  `amaranth.lib.data` layout. `rd_bin` in, `rd` out one clock later; `wr_bin`, `wr`, `wr_en` in. **Rule:** if an
+  entry is read (address presented) in clock c and written in clock c + k, the same bin must not be read again before
+  c + k + 1; on a bank that means k < m. Then each visit sees its previous visit's write, exactly as a register in a
+  one-channel block would. `check_schedule(read_stage, write_stage, period)` asserts it at elaboration.
+- `TagDecoder(slot_bins, lanes, payload, registered=True)`: event records (a tag = the bin, strobes, a shared
+  payload) to per-slot strobes `strobe[name][slot]` plus the payload bus, the same shape as the bank's own output.
+  A lane is one record stream with its own tag; a block whose events come from different pipeline depths (so two
+  bins can report in one clock) uses one lane per depth. `lane_strobe[(lane, name)][slot]` are outputs too, for
+  per-slot fixes where lanes share a payload field.
+- `foldsim`: `BankBus(m)` (i, q, stb, bin, sel as top-level signals), `run_bank(top, bus, frames, watchers)` plays
+  `frames[f][b]` with the bank's schedule, `sample_index(clock, b, m)` gives a per-bin time base, and
+  `compare_events(ref, fold, offsets)` checks per-bin event lists for equal kinds and payloads at a constant (or
+  given) offset per kind.
+
+`amaranth_ble.fold.BleRxBank` is built this way; `tests/test_fold.py` here shows the pattern on a toy receiver.
+
 #### `log_encode(v)` / `log_encode_np(v)`
 
 The code defined in [`spec/LogEncode.md`](spec/LogEncode.md), as an Amaranth expression and as a Python function.
@@ -256,11 +282,13 @@ measured numbers, and a "Limitations and open questions" section each.
   rounding and bit growth, latency.
 - [`docs/BANDPOWER_NOTES.md`](docs/BANDPOWER_NOTES.md): `BankPower`/`BandMon`: pipeline, word layout, scale
   matched to the receivers' RSSI, cost, use for AGC.
+- [`docs/FOLD_NOTES.md`](docs/FOLD_NOTES.md): folding a per-bin receiver onto the bank's bus: schedule rule,
+  where state lives, event lanes, verification.
 
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 113 tests, about 70 s
+python -m pytest -q        # from this directory, no install needed: 118 tests, about 2 minutes
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or
