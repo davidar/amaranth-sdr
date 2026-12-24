@@ -9,6 +9,7 @@ import sys
 from amaranth.back import verilog
 
 from amaranth_ble.rx import BleRx
+from amaranth_ble.fold import BleRxBank
 from amaranth_ble.tx import BleTx
 
 YOSYS = os.environ.get("YOSYS", "yosys")
@@ -16,7 +17,7 @@ YOSYS = os.environ.get("YOSYS", "yosys")
 
 def main(out):
     os.makedirs(out, exist_ok=True)
-    for name, dut in (("ble_rx", BleRx()), ("ble_tx", BleTx())):
+    for name, dut in (("ble_rx", BleRx()), ("ble_tx", BleTx()), ("ble_rx_bank", BleRxBank())):
         v = os.path.join(out, name + ".v")
         with open(v, "w") as f:
             f.write(verilog.convert(dut, name=name))

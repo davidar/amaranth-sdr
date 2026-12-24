@@ -10,6 +10,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 | [`spec/Link.md`](spec/Link.md) | | The link layer as a specification to read and run (literate Cryptol): whitening, CRC-24, packet layout, the receiver after sync. `BleRx` is formally proved against it (`formal/`, `blerx_link`) |
 | `amaranth_ble.rx` | `BleRx` | GFSK receiver: 4 MS/s complex in, dewhitened PDU bytes, CRC check, RSSI out |
 | `amaranth_ble.guard` | `GuardedBleRx` | `BleRx` behind header sanity rules: a frame whose PDU type or length is impossible on its channel ends at that byte (with `aborted`), so false syncs in noise cost 8-16 µs instead of up to 2 ms |
+| `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
@@ -28,7 +29,7 @@ been measured against reference test equipment. Version 0.1.0, not on PyPI. Depe
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-ble[test]"
-cd amaranth-ble && python -m pytest -q -m "not slow"     # 85 tests, about 2 minutes
+cd amaranth-ble && python -m pytest -q -m "not slow"     # 88 tests, several minutes
 ```
 
 ```python
@@ -102,6 +103,27 @@ the secondary advertising channel's PDU types (3, 5, 7, 8) and cuts anything els
 rules and their sources (Core Specification Vol 6 Part B 2.3) are in `guard.py`'s docstring. An abort is an
 ordinary end of frame with a bad CRC, so a consumer that ignores `aborted` still sees every frame end.
 
+### `BleRxBank(m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True)`
+
+Folded receiver for a channel bank's bus (`docs/FOLD_NOTES.md`): one datapath, one (bin, sample) per clock, the
+per-bin state of a `BleRx` in RAM (`amaranth_dsp.fold`). Per bin it produces exactly the events of a
+`GuardedBleRx` (`guard=False`: a `BleRx`) on that bin's strobe, in the same clocks.
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `i_in`, `q_in`, `stb_in`, `bin_in` | in | s16, s16, 1, bin | the bank's bus (`ChannelBank` `i`, `q`, `stb`, `bin`) |
+| `hold` | in | m | one bit per bin: held = in reset |
+| `aa_bin` / `aa` | out / in | bin / 32 | lookup: the access address of bin `aa_bin`, sampled in the same clock |
+| `cfg_bin` / `crc_init`, `channel_index`, `adv` | out / in | bin / 24, 6, 1 | lookup: the bin's CRC init, channel index (whitening) and channel kind, same clock |
+| `max_len` | in | 8 | data channels' longest PDU (guard) |
+| `sof_tag`, `sof`, `rssi` | out | bin, 1, 16 | sync lane |
+| `tag`, `valid`, `stb`, `eof`, `data`, `crc_ok` | out | bin, 1, 1, 1, 8, 1 | byte lane |
+| `abort_tag`, `aborted`, `aborted_type` | out | bin, 1, 1 | abort lane: a guard abort's end of frame (`crc_ok` 0) |
+
+Every lane carries at most one event per clock; different lanes can report different bins in the same clock.
+`amaranth_dsp.fold.TagDecoder` turns the lanes back into per-slot strobes. Bytes and ends leave 28 clocks after the
+deciding sample was on the bus, which is where a `BleRx` on a 30-bin bank raises them.
+
 ### `BleTx()`
 
 | Port | Dir | Width | |
@@ -158,9 +180,12 @@ SNR; fails at ±250 kHz. No CRC passes and no syncs in 0.1 s of filtered noise o
 |---|---|---|---|---|---|
 | `BleRx` | Yosys 0.48 `synth_intel_alm -family cyclonev` | 537 ALUT + 549 carry | 784 | 2 M10K | 0 |
 | `BleTx` | same | 140 ALUT + 42 carry | 119 | 5 M10K | 0 |
+| `GuardedBleRx` | Yosys 0.72 `synth_xilinx -family xc7` | ~890 | 808 | 2 RAMB18 | 0 |
+| `BleRxBank` (30 bins, guard) | same | ~2,490 + 38 RAM32M | 3,910 | 7 RAMB36 | 1 |
 | `Csa2` | Yosys 0.72 `synth_xilinx -family xc7` | ~260 | 119 | 0 | 1 |
 
-Yosys estimates, not vendor reports. 29 `BleRx` and one `BleTx` closed timing at 120 MHz in Vivado on an xc7k325t
+Yosys estimates, not vendor reports. One `BleRxBank` replaces 29 `GuardedBleRx` (about 25,900 LUT, 23,400 FF and 58
+RAMB18 by the same count). 29 `BleRx` and one `BleTx` closed timing at 120 MHz in Vivado on an xc7k325t
 inside a complete design.
 
 ## Design notes
@@ -168,15 +193,19 @@ inside a complete design.
 - [`docs/PHY_NOTES.md`](docs/PHY_NOTES.md): receiver and modulator: structure and why, ports, what is checked
   against the specification and how, test coverage, performance, hardware record, limitations, resources.
 - [`docs/CSA_NOTES.md`](docs/CSA_NOTES.md): channel selection references and `Csa2`.
+- [`docs/FOLD_NOTES.md`](docs/FOLD_NOTES.md): `BleRxBank`: why fold, the pipeline, the exact rewriting of the
+  correlator, timing alignment, how it is verified, cost.
 
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 87 tests, about 3 minutes
-python -m pytest -q -m "not slow"   # 85 tests, about 2 minutes
+python -m pytest -q                 # from this directory: 91 tests, about 16 minutes
+python -m pytest -q -m "not slow"   # 88 tests (the fold bench is most of the time either way)
 ```
 
-The two `slow` tests run the receiver gateware on a 255-byte PDU and on noise. Every receiver test checks the
+The `slow` tests run the receiver gateware on a 255-byte PDU and on noise, and the folded receiver against 29
+receivers on random traffic in every bin. `test_fold.py` runs one `BleRx` or `GuardedBleRx` per bin and one
+`BleRxBank` on the same bank bus (`amaranth_dsp.foldsim`) and compares every sync, byte and end, clock for clock. Every receiver test checks the
 gateware's packets against `rx_model` exactly (bytes, CRC flag, RSSI, sync position); the modulator is checked
 sample for sample against `tx_model`, and `tx_model` against a floating-point GFSK reference. `test_tx_golden.py`
 holds `BleTx` to clock-by-clock traces (ready, busy, every sample) of the version before its symbol engine moved to
