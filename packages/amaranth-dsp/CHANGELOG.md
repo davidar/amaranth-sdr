@@ -20,6 +20,9 @@ First release, split out of a private SDR project.
   bit-exact `model`; 10 tests. Yosys (xc7, out of context) about 2,600 LUT + 52 RAM64M / 2,350 FF / 8 DSP / 2 RAMB18.
 - `Fft`: streaming prime-factor / mixed-radix FFT for any n built from 2, 3, 4 and 5, one sample per clock.
 - `BankPower`, `BandMon`: per-bin power and ADC rail reports.
+- `ChannelBank`: one channeliser bank (`Pfb` + `Fft` + one register stage: right shift, saturation, one-hot strobe
+  per bin on a shared i/q bus) for one receiver per bin; `bins_for`, bit-exact `channelbank_model`; prototypes by
+  kind or explicit `m` / `taps` / `shift`; 8 tests.
 - `log_encode`: 8-codes-per-octave log encoding.
 - `NcoMix`: complex multiply by a numerically controlled oscillator (TunableDdc's 32-bit accumulator and
   quarter-wave table); mixer (e^-j) or derotator (e^+j), start phase loadable per burst, floor or rounded output,

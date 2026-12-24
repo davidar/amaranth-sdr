@@ -226,5 +226,8 @@ The receivers' own tests are not run through this front end in this package; in 
 3. Map channels to bins with `bin_for_offset(off, m)` from the channel offsets (from the LO, in MHz).
    802.15.4 bin 6 and BLE bin 15 are unused.
 
+Steps 2 and 3 are `amaranth_dsp.channelbank`: `ChannelBank(kind)` is one Pfb + Fft + this demultiplexer, with the
+shifts above as defaults, and `bins_for` is step 3 with a check that no two channels share a bin.
+
 In one complete design (Yosys estimates, xc7k325t, 11 802.15.4 and 29 BLE receivers): 67 DSP / 77 RAMB18 /
 ~42,600 LUT with this front end against 255 / 59 / ~73,800 with one `Ddc` per channel.

@@ -65,7 +65,7 @@ Verilog export, not for the tests), numpy and scipy.
 ## Test
 
 ```sh
-(cd packages/amaranth-dsp && python -m pytest -q)                        # 105 tests, about 45 s
+(cd packages/amaranth-dsp && python -m pytest -q)                        # 113 tests, about 70 s
 (cd packages/amaranth-ieee802154 && python -m pytest -q -m "not slow")   # 33 tests, under a minute
 (cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 78 tests, about 1 minute

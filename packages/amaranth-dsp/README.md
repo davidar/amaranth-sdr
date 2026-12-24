@@ -14,6 +14,7 @@ bit for bit.
 | `amaranth_dsp.interp` | `Interp` | Transmit side: halfband x2 (specified in [`spec/Halfband.md`](spec/Halfband.md), literate Cryptol, against which `Halfband2` is formally proved) then order-4 CIC xR, pulled one DAC sample at a time (`Halfband2`, `CicInterp`) |
 | `amaranth_dsp.pfb` | `Pfb` | 2x oversampled polyphase filter bank, m branches, one frame of m samples per m/2 inputs |
 | `amaranth_dsp.fft` | `Fft` | Streaming FFT, one sample in and one bin out per clock, n any product of 2, 3, 4 and 5 |
+| `amaranth_dsp.channelbank` | `ChannelBank` | One channeliser bank (`Pfb` + `Fft` + scale + demultiplexer): a shared i/q bus and one strobe per bin, ready for one receiver per bin |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
 | `amaranth_dsp.logenc` | `log_encode` | 8-bit log code, 8 codes per octave of power (Amaranth and numpy versions); defined in [`spec/LogEncode.md`](spec/LogEncode.md) (literate Cryptol), against which it is formally proved |
 | `amaranth_dsp.nco` | `NcoMix` | Complex multiply by a 32-bit-phase NCO (TunableDdc's quarter-wave table), mixer or derotator, loadable start phase |
@@ -31,7 +32,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 105 tests, about 45 s
+python -m pytest -q                    # 113 tests, about 70 s
 ```
 
 ```python
@@ -207,6 +208,23 @@ That covers all eleven 802.15.4 channels 11-21 and 29 BLE channels in one 56 MHz
 rotation is done inside `Pfb`, so a plain forward DFT of each frame (`Fft`) gives bin k centred at k·fs/m, with
 absolute phase referenced to the input sample count. Derivation in `docs/PFB_NOTES.md`.
 
+`ChannelBank(kind)` wires one bank for receivers: `Pfb`, `Fft`, then one register stage that shifts the FFT output
+right (3 for the 12-bin bank, 4 for the 30-bin bank: gains 6.0 and 7.5 from a 12-bit input through `Premix`, close
+to the matching `Ddc`s' 5.1 and 6.2), saturates to 16 bits and puts every bin on one shared i/q bus with a one-hot
+strobe per bin (`sel[k]`, exactly m clocks apart for each bin). A receiver latches the bus on its own strobe, so the
+bank needs no per-bin storage. `bins_for(offsets, kind)` maps channel offsets to bins and refuses two channels on
+one bin; `channelbank_model` is the bit-exact numpy model. `stb` and `bin` feed a `BankPower`:
+
+```python
+from amaranth_dsp.premix import Premix
+from amaranth_dsp.channelbank import ChannelBank, bins_for
+
+premix, zb, ble = Premix(-1), ChannelBank("zigbee"), ChannelBank("ble")
+# premix.i/q/stb -> zb.i_in/q_in/stb_in and ble.i_in/q_in/stb_in (input strobe every second clock)
+zb_bins = bins_for([2405 + 5 * (ch - 11) - 2429 for ch in range(11, 22)], "zigbee")   # LO 2429 MHz
+# receiver for channel c: latch zb.i / zb.q when zb.sel[zb_bins[c]] is high
+```
+
 ### Cost against one down-converter per channel
 
 Yosys 0.72 `synth_xilinx -family xc7`, width 16. These are estimates for an xc7k325t, not Vivado reports:
@@ -242,7 +260,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 105 tests, about 45 s
+python -m pytest -q        # from this directory, no install needed: 113 tests, about 70 s
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or
