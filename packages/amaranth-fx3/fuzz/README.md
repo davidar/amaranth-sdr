@@ -22,8 +22,8 @@ trace form is documented at the top of `traces.py`; the binary form in the harne
 
 FX3 timing is per trace: flag latency (2), read and write watermarks (5 and 6), IN buffers (1-4), buffer-switch
 time (2-68 clocks, the datasheet's tSSD range) and host collection delay. Out-of-contract knobs (flag latency 3,
-smaller watermarks, one-clock READY/WATERMARK drops) are allowed only with trace flag b0; their findings are
-prefixed `ooc_`.
+smaller watermarks, one-clock READY/WATERMARK drops) are allowed only with trace flag b0 (`FX3_FUZZ_OOC=1` in the
+environment sets it on every seed); their findings are prefixed `ooc_`.
 
 - **FX3 protocol**: the assertions of `fx3_model.v`, the block's own address-change spacing (5 edges after a read,
   3 after a write or PKTEND, 5 from an address change to a strobe), and write strobes only while the FPGA drives the bus; both ends

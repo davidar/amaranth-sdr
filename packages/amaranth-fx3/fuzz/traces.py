@@ -44,10 +44,10 @@ def chdr(nwords, tag, seq=0, extra_bytes=0):
 
 
 def seeds():
-    """The directed scenarios; with MEGAGW_FUZZ_OOC=1 in the environment every seed allows the out-of-contract knobs
+    """The directed scenarios; with FX3_FUZZ_OOC=1 in the environment every seed allows the out-of-contract knobs
     (flag latency 3, small watermarks, READY glitches): a margin study, its findings prefixed ooc_."""
     import os
-    ooc = os.environ.get("MEGAGW_FUZZ_OOC") == "1"
+    ooc = os.environ.get("FX3_FUZZ_OOC") == "1"
     rng = random.Random(3)
     S = {}
 
