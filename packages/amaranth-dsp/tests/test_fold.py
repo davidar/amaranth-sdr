@@ -119,3 +119,45 @@ def test_bin_state_init_and_layout():
 
     sim = Simulator(st); sim.add_clock(1e-8); sim.add_testbench(bench); sim.run()
     assert got == [(5, -2)] * 4
+
+
+def test_slot_state_against_registers_behind_reset_inserters():
+    """SlotState(5 slots, two lanes, three read ports) against a model of one register set per slot, each behind a
+    ResetInserter on its clear bit: random lane writes, random clears (with writes in the same clock), every port at a
+    random slot number (out-of-range ones included) checked combinationally in every clock."""
+    from amaranth_dsp.fold import SlotState
+    rng = np.random.default_rng(4)
+    layout = {"a": 6, "b": 4, "c": 9}
+    init = {"a": 5, "b": 0, "c": 0x101}
+    st = SlotState(layout, 5, {"all": None, "ab": ("a", "b"), "c": ("c",)}, init=init,
+                   lanes={"x": ("a", "b"), "y": ("c",)})
+    regs = [dict(init) for _ in range(5)]
+    bad = []
+
+    async def bench(ctx):
+        for clk in range(3000):
+            s = int(rng.integers(5)); en = int(rng.integers(4))
+            vals = {k: int(rng.integers(1 << w)) for k, w in layout.items()}
+            clr = sum(1 << k for k in range(5) if rng.random() < 0.03)
+            ctx.set(st.wr_slot, s); ctx.set(st.wr_en, en if rng.random() < 0.6 else 0); ctx.set(st.clear, clr)
+            for k, v in vals.items():
+                ctx.set(getattr(st.wr, k), v)
+            for p, fs in st.reads.items():
+                sl = int(rng.integers(7))
+                ctx.set(st.rd_slot[p], sl)
+                for f in layout:
+                    want = (regs[sl][f] if f in fs else 0) if sl < 5 else 0
+                    got = ctx.get(getattr(st.rd[p], f))
+                    if got != want and len(bad) < 5:
+                        bad.append((clk, p, sl, f, got, want))
+            we = ctx.get(st.wr_en)
+            if we and not (clr >> s) & 1:
+                if we & 1: regs[s]["a"], regs[s]["b"] = vals["a"], vals["b"]
+                if we & 2: regs[s]["c"] = vals["c"]
+            for k in range(5):
+                if (clr >> k) & 1:
+                    regs[k] = dict(init)
+            await ctx.tick()
+
+    sim = Simulator(st); sim.add_clock(1e-6); sim.add_testbench(bench); sim.run()
+    assert not bad, bad

@@ -42,6 +42,14 @@ writes `rd.field` / `wr.field`. Configuration the integrator owns (an access add
 looked up than copied: a combinational lookup port (address out, data in, sampled in the same clock) lets the
 integrator keep it in its own table.
 
+Blocks that sit behind the fold and see events rather than samples (a MAC header parser fed one slot's bytes, an
+address filter) fold too: the tagged stream carries one event per clock, so one copy of the logic serves every slot
+if the slot's state can be read in the clock of its event. `SlotState` keeps it in LUT RAM with combinational read
+ports for that, and lets other logic read a slot's state at any time through ports of its own (each port a copy of
+just the fields it names, since LUT RAM read ports are copies anyway). A one-channel block often sits behind a
+ResetInserter (a slot enable); `SlotState.clear` reproduces that clock for clock, so the folded version can be
+checked against the per-slot copies output for output.
+
 ## Events and lanes
 
 A folded receiver emits at most one record per clock from any one pipeline depth: tag (bin), strobes, payload.

@@ -27,6 +27,9 @@ First release, split out of a private SDR project.
 - `fold`: helpers for folded receivers (one pipelined datapath serving every bin of a bank in turn): `BinState`
   (per-bin registers in RAM with a named layout, and the read-modify-write schedule rule, `check_schedule`) and
   `TagDecoder` (tagged event records in one or more lanes to per-slot strobes plus a shared payload bus).
+  `SlotState`: per-slot state of the event-rate blocks behind a fold in LUT RAM with combinational read ports
+  (several named ports, each holding only its fields), per-lane writes, and a per-slot clear that matches a
+  ResetInserter on the one-channel block clock for clock.
   `foldsim`: the matching verification harness (bank bus, schedule-exact playback, per-bin event comparison).
 - `log_encode`: 8-codes-per-octave log encoding.
 - `NcoMix`: complex multiply by a numerically controlled oscillator (TunableDdc's 32-bit accumulator and

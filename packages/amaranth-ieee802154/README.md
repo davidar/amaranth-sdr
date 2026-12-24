@@ -13,6 +13,7 @@ gateware.
 | `amaranth_ieee802154.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
 | `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
 | `amaranth_ieee802154.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
+| | `FrameParseBank` | `FrameParse` for every slot of a folded receiver bank: one walker on the tagged event stream, per-slot state in LUT RAM, read ports by slot |
 | | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
 | | `MacTx` | Unslotted CSMA-CA with CCA, the ACK wait, one result word per transmitted frame |
 | `amaranth_ieee802154.model` | | numpy golden models: constants, frame building, waveform generator, bit-exact `tx_golden` and `rx_model` |
@@ -119,6 +120,12 @@ Preamble and SFD are prepended. An underrun ends the frame cleanly but truncated
 PAN ID compression), sequence number suppression and the auxiliary security header. `parse_header(psdu)` is
 the Python reference.
 
+`FrameParseBank(n, readers)` is the same parser for n slots whose events come as one tagged stream (`slot`, `sof`,
+`stb`, `data`; at most one event per clock, as `ZigbeeRxBank`'s main lane delivers them): one walker, each slot's
+state in LUT RAM, and combinational read ports `rd_slot[name]` -> `rd[name][field]` for the fields each reader
+needs. Per slot and per clock it reads what a FrameParse per slot would hold; `clear[s]` stands for a ResetInserter
+on slot s (`docs/MAC_NOTES.md`).
+
 `SrcMatch` is written through `cmd` (32) / `cmd_stb` (operation in `cmd[31:24]`: `CMD_SRC_SHORT` 0x24,
 `CMD_SRC_EXT` 0x25, `CMD_SRC_CLEAR` 0x26; other values are ignored, so the port can share a command bus) and
 answers `req`/`mode`/`addr`/`dreq`/`pend_all` with `pending` two clocks later.
@@ -177,6 +184,7 @@ receiver or signal generator.
 | `ZigbeeRxBank(12)` | Yosys 0.72 `synth_xilinx -family xc7 -flatten` (classic `abc`) | ~1,413 + 89 RAM32M | 2,404 | 4 (+ 2 RAMB18) |
 | `ZigbeeRx`, for comparison | same | ~1,075 | 1,537 | 1 |
 | `FrameParse` | Yosys 0.72 `synth_xilinx -family xc7` | ~71 | 116 | 0 |
+| `FrameParseBank(11)`, three readers | same, classic `abc` | ~381 + 28 RAM32M | 11 | 0 |
 | `SrcMatch` | same | ~630 | 679 | 0 |
 | `MacTx` | same | ~175 | 110 | 0 |
 

@@ -158,7 +158,7 @@ fill idle clocks of a shared output. A 32-bit `cmd`/`cmd_stb` port sets the inte
 layout (a constant 6-bit tag in [31:26], kind, slot label, peak and mean codes, rail fraction) and the scale are
 in `docs/BANDPOWER_NOTES.md`.
 
-#### Folding: `BinState(layout, depth)`, `TagDecoder(slot_bins, lanes, payload)`, `foldsim`
+#### Folding: `BinState(layout, depth)`, `SlotState(layout, depth, reads)`, `TagDecoder(slot_bins, lanes, payload)`, `foldsim`
 
 A `ChannelBank` delivers its bins as one time-multiplexed bus, one bin per clock, bin k every m clocks. A receiver
 per bin latches one clock in m. A *folded* receiver instead runs one fully pipelined datapath at one (bin, sample)
@@ -170,6 +170,12 @@ per clock and keeps what a one-channel receiver holds in registers in RAM, one e
   entry is read (address presented) in clock c and written in clock c + k, the same bin must not be read again before
   c + k + 1; on a bank that means k < m. Then each visit sees its previous visit's write, exactly as a register in a
   one-channel block would. `check_schedule(read_stage, write_stage, period)` asserts it at elaboration.
+- `SlotState(layout, depth, reads, init=0, lanes=None)`: per-slot registers for the event-rate blocks behind a fold
+  (a header parser fed a slot's bytes, say), in LUT RAM read combinationally: a slot's entry can be read in the clock
+  of its event, and by other logic at any time through further named ports (`reads = {port: fields}`, each port its
+  own copy of only its fields). `lanes` gives per-lane write enables without reading the old entry. `clear` (one bit
+  per slot) stands for a ResetInserter on the one-channel block: writes dropped, the slot reads `init` until written
+  again. A slot number >= depth reads 0, as an out-of-range `Array` index does.
 - `TagDecoder(slot_bins, lanes, payload, registered=True)`: event records (a tag = the bin, strobes, a shared
   payload) to per-slot strobes `strobe[name][slot]` plus the payload bus, the same shape as the bank's own output.
   A lane is one record stream with its own tag; a block whose events come from different pipeline depths (so two
@@ -181,6 +187,7 @@ per clock and keeps what a one-channel receiver holds in registers in RAM, one e
   given) offset per kind.
 
 `amaranth_ble.fold.BleRxBank` is built this way; `tests/test_fold.py` here shows the pattern on a toy receiver.
+`amaranth_ieee802154.mac.FrameParseBank` uses `SlotState`.
 
 #### `log_encode(v)` / `log_encode_np(v)`
 

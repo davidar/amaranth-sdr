@@ -38,6 +38,24 @@ length in clocks). "Strobe" is a one-clock pulse.
 Outputs are valid once the header has gone past and held until the next `sof`, so at the receiver's `eof` they
 describe the frame just ended.
 
+### `FrameParseBank(n, readers)`
+FrameParse for n slots behind a folded receiver bank (`fold.ZigbeeRxBank`), whose events arrive as one tagged stream:
+one header walker, each slot's parser state in LUT RAM (`amaranth_dsp.fold.SlotState`: 40 bits of walker state plus
+the source address in eight byte lanes, so no read-modify-write of the address).
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `slot`, `sof`, `stb`, `data` | in | log2 n, 1, 1, 8 | at most one event per clock; `sof` wins over `stb` as in FrameParse; a slot's bytes at least 2 clocks apart |
+| `clear` | in | n | slot s held as if FrameParse had a ResetInserter on it: events ignored, fields read 0 until its next event after clear falls |
+| `rd_slot[name]` | in | 8 | slot read by port `name`; a number >= n reads 0 (as an out-of-range `Array` of FrameParse outputs) |
+| `rd[name][field]` | out | as FrameParse | combinational, for every field the port names |
+
+`readers` is `{name: fields}` with fields from `FIELDS` (`ftype`, `fp`, `ar`, `seq`, `src_mode`, `src`, `dreq`).
+Each port is its own LUT RAM copy of only the bits it needs, written in parallel; a port without `src` costs about
+17 bits per slot. In every clock a port reads exactly what the outputs of a FrameParse fed that slot's events would
+show, so the readers that used to index an `Array` of per-slot FrameParse outputs (an ACK scheduler at the
+acknowledged slot, a CSMA engine at its slot) read a port instead.
+
 ### `SrcMatch(n_short=8, n_ext=8)`
 | Port | Dir | Width | |
 |---|---|---|---|
@@ -207,6 +225,7 @@ two Data Request polls through the down-converter and receiver and decoded the a
 | `tests/test_mac.py::test_parse_reference_on_known_frames` | parse_header against 17 frames built field by field (Thread poll, key id modes 0-3, no compression, v2 Table 7-2 cases, seq suppression, IEs, ACK, data) | <0.1 s |
 | `::test_frame_parse_gateware_on_known_frames` | the gateware on the same frames, also equal to parse_header | 0.1 s |
 | `::test_frame_parse_gateware_matches_reference_on_random_headers` | 150 random headers (half commands), gateware = reference | 0.6 s |
+| `::test_frame_parse_bank_matches_one_frame_parse_per_slot` | FrameParseBank(5) vs five FrameParse behind ResetInserters: random and known headers interleaved, random clears mid-frame, three ports at random slot numbers compared every clock | 9 s |
 | `::test_src_match_table` | short/extended entries, quarters, valid bit, clear, pend_all, dreq = 0 | <0.1 s |
 | `::test_csma_clear_channel_backoff_is_random_within_be` | 24 frames: wait = r unit backoffs + one CCA, r ∈ [0, 7], at least 5 distinct values | 1.1 s |
 | `::test_csma_busy_channel_gives_channel_access_failure_after_five_ccas` | BE 0: exactly 5 CCAs, CAF, NB 5, no tx_req | <0.1 s |
@@ -226,6 +245,10 @@ The two whole-design tests quoted under "Timings" belong to the design the block
 | SrcMatch | ~630 (mostly the 640-bit table's write decode and the compares) | 679 |
 | MacTx | ~175 | 110 |
 | top-level muxes in the reference design (64-bit 11:1 source, receiver fields) | ~250 (estimate, not synthesised) | ~110 |
+
+For a folded receiver bank, `FrameParseBank(11)` with three readers (ACK slot: src_mode/src/dreq; two of
+ftype/seq/fp) is ~381 LUT + 28 RAM32M and 11 FF (Yosys 0.72, classic `abc`) in place of 11 FrameParse (~814 LUT,
+1,276 FF) and the readers' 11:1 muxes.
 
 About 1.8k LUTs and 2.2k FFs in all, roughly 1 % of an XC7K325T. No DSP or BRAM. The table could move to LUTRAM if
 it ever matters.

@@ -436,3 +436,80 @@ def test_rx_carrier_ignores_false_acquisitions_but_covers_a_frame():
     assert np.all(np.diff(c) == 1)                            # one continuous span
     e = int(np.flatnonzero(eof[n0:])[0])
     assert abs(c[-1] - e) <= 2, (c[-1], e)                   # to the end of the frame
+
+
+# ---- FrameParseBank ------------------------------------------------------------------------------------------
+
+def test_frame_parse_bank_matches_one_frame_parse_per_slot():
+    """FrameParseBank(5) against five FrameParse, each behind a ResetInserter on its clear bit, fed the same events:
+    random headers interleaved over the slots (one event per clock, a slot's bytes 3-12 clocks apart, sof and byte
+    together now and then), random clears (mid-frame too). In every clock, each reader port at a random slot number
+    (out-of-range ones included) equals the outputs of that slot's FrameParse, or 0."""
+    from amaranth import Module, Signal, Array, ResetInserter, Cat
+    from amaranth_ieee802154.mac import FrameParseBank, FIELDS
+    rng = np.random.default_rng(11)
+    N = 5
+    readers = {"all": tuple(FIELDS), "few": ("ftype", "seq", "fp"), "addr": ("src_mode", "src", "dreq")}
+    m = Module()
+    m.submodules.bank = bank = FrameParseBank(N, readers)
+    refs = []
+    for s in range(N):
+        fp = FrameParse()
+        m.submodules[f"ref{s}"] = ResetInserter(bank.clear[s])(fp)
+        m.d.comb += [fp.sof.eq(bank.sof & (bank.slot == s)), fp.stb.eq(bank.stb & (bank.slot == s)), fp.data.eq(bank.data)]
+        refs.append(fp)
+
+    def frame():
+        f = bytearray(rng.integers(0, 256, int(rng.integers(3, 40)), dtype=np.uint8).tobytes())
+        if rng.random() < 0.5:
+            f[0] = (f[0] & ~7) | 3
+        if rng.random() < 0.3 and len(f) > 25:
+            f[int(rng.integers(3, 25))] = 0x04
+        if rng.random() < 0.3:                          # a known header (whole, or cut short)
+            f = bytearray(CASES[int(rng.integers(len(CASES)))][1][:len(f)])
+        return bytes(f)
+
+    # per slot: a queue of events (sof, then bytes), each with the earliest clock it may go
+    T = 9000
+    plan = [[] for _ in range(N)]
+    for s in range(N):
+        t = int(rng.integers(0, 50))
+        while t < T:
+            plan[s].append((t, "sof", 0))
+            for b in frame():
+                t += int(rng.integers(3, 13))
+                plan[s].append((t, "stb", b))
+            t += int(rng.integers(5, 200))
+    mismatches = []
+
+    async def bench(ctx):
+        heads = [0] * N
+        last = [-10] * N
+        for clk in range(T):
+            ctx.set(bank.sof, 0); ctx.set(bank.stb, 0)
+            ready = [s for s in range(N) if heads[s] < len(plan[s]) and plan[s][heads[s]][0] <= clk and clk - last[s] >= 3]
+            if ready:
+                s = ready[int(rng.integers(len(ready)))]
+                _, kind, b = plan[s][heads[s]]; heads[s] += 1; last[s] = clk
+                both = kind == "sof" and rng.random() < 0.1
+                ctx.set(bank.slot, s); ctx.set(bank.data, b if kind == "stb" else int(rng.integers(256)))
+                ctx.set(bank.sof, kind == "sof"); ctx.set(bank.stb, kind == "stb" or both)
+            clr = 0
+            for s in range(N):
+                if rng.random() < 0.002 or (clk % 2000 < 40 and s == (clk // 2000) % N):
+                    clr |= 1 << s
+            ctx.set(bank.clear, clr)
+            for name, fs in readers.items():
+                sl = int(rng.integers(0, N + 3))
+                ctx.set(bank.rd_slot[name], sl)
+            for name, fs in readers.items():
+                sl = ctx.get(bank.rd_slot[name])
+                for f in fs:
+                    got = ctx.get(bank.rd[name][f])
+                    want = ctx.get(getattr(refs[sl], f)) if sl < N else 0
+                    if got != want and len(mismatches) < 10:
+                        mismatches.append((clk, name, sl, f, got, want))
+            await ctx.tick()
+
+    sim = Simulator(m); sim.add_clock(1 / 120e6); sim.add_testbench(bench); sim.run()
+    assert not mismatches, mismatches

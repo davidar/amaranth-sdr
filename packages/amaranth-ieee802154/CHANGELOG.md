@@ -9,6 +9,9 @@ First release, split out of a private SDR project.
   pipelined receiver with per-bin state in RAM serves every bin, decision for decision equal to one ZigbeeRx per bin,
   every event a constant 530 clocks (4.42 us at 120 MHz) later.
 - `ZigbeeTx`: half-sine O-QPSK modulator at 60 MS/s with optional FCS generation.
+- `FrameParseBank`: FrameParse for every slot of a folded receiver bank on its tagged event stream, per-slot state in
+  LUT RAM (`amaranth_dsp.fold.SlotState`), fields read through combinational ports by slot number; per slot and per
+  clock the same as one FrameParse per slot, including a per-slot clear that stands for a ResetInserter.
 - `FrameParse`, `SrcMatch`, `MacTx`: MAC header parser, source match table for Frame Pending, CSMA-CA with CCA
   and the ACK wait.
 - numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 39 tests, 6 marked slow.

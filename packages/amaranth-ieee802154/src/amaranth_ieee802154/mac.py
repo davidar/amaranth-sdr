@@ -5,6 +5,9 @@ Three blocks, meant to sit beside a bank of ZigbeeRx slots and one ZigbeeTx (see
 - `FrameParse`, one per 802.15.4 slot, beside AckFilter: walks the MAC header of each received frame and
   holds frame type, frame-pending bit, sequence number, source address mode and address, and whether
   the frame is a Data Request command (id 0x04), including frames with an auxiliary security header.
+- `FrameParseBank`, one for many slots: FrameParse folded onto a tagged event stream (one slot's sof or byte per
+  clock, as a folded receiver bank such as `fold.ZigbeeRxBank` reports them), each slot's parser state in LUT RAM
+  (`amaranth_dsp.fold.SlotState`), its fields read through combinational read ports by slot number.
 - `SrcMatch`, one: the host-written source match table (8 short, 8 extended addresses) and the decision
   whether an automatic ACK carries Frame Pending.
 - `MacTx`, one: unslotted CSMA-CA (802.15.4-2015 6.2.5.1) in front of host transmissions, the ACK wait
@@ -140,6 +143,117 @@ class FrameParse(wiring.Component):
             with m.If((idx >= 2) & (idx == o_cmd) & cmd_known & (fc0[0:3] == FT_CMD) & ~iep
                       & (self.data == CMDID_DATA_REQUEST)):
                 m.d.sync += self.dreq.eq(1)
+        return m
+
+
+FIELDS = {"ftype": 3, "fp": 1, "ar": 1, "seq": 8, "src_mode": 2, "src": 64, "dreq": 1}
+
+# what each FrameParse output is made of in FrameParseBank's per-slot state
+_FIELD_STATE = {"ftype": ("fc0",), "fp": ("fc0",), "ar": ("fc0",), "seq": ("seq",), "src_mode": ("fc1",),
+                "src": tuple(f"src{k}" for k in range(8)), "dreq": ("dreq",)}
+
+
+class FrameParseBank(Elaboratable):
+    """FrameParse for n slots on one tagged event stream: one header walker, each slot's state in LUT RAM.
+
+    The stream carries at most one event per clock: `slot` says whose, `sof` / `stb` (with `data`) what, with sof
+    taking precedence as in FrameParse. Per slot the parser is FrameParse decision for decision: a slot's fields read
+    through a port equal, in every clock, the outputs of a FrameParse fed that slot's sof / stb / data (bytes of one
+    slot at least 2 clocks apart, as for FrameParse). `clear[s]` high stands for a ResetInserter on slot s's
+    FrameParse: its events are ignored and its fields read as after reset (0) until its next event after clear falls.
+
+    readers: {port name: FIELDS names} (ftype, fp, ar, seq, src_mode, src, dreq). Each port has `rd_slot[name]` in
+    (8 bits; a slot number >= n reads 0, as an out-of-range `Array` index of FrameParse outputs does) and
+    `rd[name][field]` out, combinational. A port costs LUT RAM for the bits it names only (`src` is 64).
+    """
+
+    def __init__(self, n, readers):
+        self.n = n
+        self.readers = {k: tuple(v) for k, v in readers.items()}
+        for k, v in self.readers.items():
+            assert set(v) <= set(FIELDS), (k, v)
+        self.slot = Signal(range(max(n, 2))); self.sof = Signal(); self.stb = Signal(); self.data = Signal(8)
+        self.clear = Signal(n)
+        self.rd_slot = {k: Signal(8, name=f"{k}_slot") for k in self.readers}
+        self.rd = {k: {f: Signal(FIELDS[f], name=f"{k}_{f}") for f in v} for k, v in self.readers.items()}
+
+    def elaborate(self, platform):
+        from amaranth_dsp.fold import SlotState
+        m = Module()
+        hdr = {"idx": 7, "fc0": 8, "fc1": 8, "seq": 8, "dreq": 1, "sec_seen": 1, "o_cmd_sec": 7}
+        layout = dict(hdr, **{f"src{k}": 8 for k in range(8)})
+        lanes = dict({"hdr": tuple(hdr)}, **{f"src{k}": (f"src{k}",) for k in range(8)})
+        reads = {"walk": tuple(hdr)}
+        for k, fs in self.readers.items():
+            reads["r_" + k] = tuple(dict.fromkeys(x for f in fs for x in _FIELD_STATE[f]))
+        m.submodules.state = st = SlotState(layout, self.n, reads, lanes=lanes, name="fp")
+        m.d.comb += [st.clear.eq(self.clear), st.wr_slot.eq(self.slot), st.rd_slot["walk"].eq(self.slot)]
+
+        # ---- the walker: FrameParse's logic on the read entry (registers -> st.rd["walk"], updates -> st.wr) -----
+        r = st.rd["walk"]; w = st.wr
+        idx = r.idx; fc0 = r.fc0; fc1 = r.fc1
+        comp = fc0[6]; sec = fc0[3]
+        seqsup_b = fc1[0]; iep = fc1[1]; dmode = fc1[2:4]; ver = fc1[4:6]; smode = fc1[6:8]
+        v2 = ver == 2
+        seqsup = seqsup_b & v2
+        dp = dmode[1]; sp = smode[1]; both_ext = (dmode == 3) & (smode == 3)
+        dpan = Mux(v2, Mux(dp & sp, Mux(both_ext, ~comp, 1), Mux(dp, ~comp, Mux(sp, 0, comp))), dp)
+        span = Mux(v2, sp & ~comp & ~(dp & both_ext), sp & ~comp)
+
+        def alen(mode):
+            return Mux(mode == 3, 8, Mux(mode == 2, 2, 0))
+
+        # FrameParse registers these offsets from the frame control every clock; a slot's bytes are many clocks
+        # apart, so at a byte they are the same function of the entry's frame control
+        o_src = Signal(7); o_aux = Signal(7)
+        m.d.comb += [o_src.eq(2 + ~seqsup + (dpan << 1) + alen(dmode) + (span << 1)), o_aux.eq(o_src + alen(smode))]
+        o_cmd = Mux(sec, r.o_cmd_sec, o_aux)
+        cmd_known = ~sec | r.sec_seen
+        sk = Signal(7)
+        m.d.comb += sk.eq(idx - o_src)
+        m.d.comb += [w.idx.eq(idx), w.fc0.eq(fc0), w.fc1.eq(fc1), w.sec_seen.eq(r.sec_seen),
+                     w.o_cmd_sec.eq(r.o_cmd_sec), w.seq.eq(r.seq), w.dreq.eq(r.dreq)]
+        with m.If(self.sof):
+            m.d.comb += [w.idx.eq(0), w.dreq.eq(0), w.sec_seen.eq(0), w.seq.eq(0), w.fc0.eq(0), w.fc1.eq(0),
+                         st.wr_en.eq(~0)]
+            m.d.comb += [w[f"src{k}"].eq(0) for k in range(8)]
+        with m.Elif(self.stb):
+            m.d.comb += st.wr_en[0].eq(1)
+            with m.If(idx != 127):
+                m.d.comb += w.idx.eq(idx + 1)
+            with m.If(idx == 0):
+                m.d.comb += w.fc0.eq(self.data)
+            with m.If(idx == 1):
+                m.d.comb += w.fc1.eq(self.data)
+            with m.If((idx >= o_src) & (idx < o_aux)):
+                with m.Switch(sk[:3]):
+                    for k in range(8):
+                        with m.Case(k):
+                            m.d.comb += [w[f"src{k}"].eq(self.data), st.wr_en[1 + k].eq(1)]
+            with m.If(sec & (idx == o_aux) & (idx >= 2)):
+                kid = self.data[3:5]
+                klen = Mux(kid == 3, 9, Mux(kid == 2, 5, kid))
+                m.d.comb += [w.sec_seen.eq(1), w.o_cmd_sec.eq(o_aux + 1 + Mux(v2 & self.data[5], 0, 4) + klen)]
+        with m.If(~self.sof & self.stb):
+            with m.If((idx == 2) & ~seqsup):
+                m.d.comb += w.seq.eq(self.data)
+            with m.If((idx >= 2) & (idx == o_cmd) & cmd_known & (fc0[0:3] == FT_CMD) & ~iep
+                      & (self.data == CMDID_DATA_REQUEST)):
+                m.d.comb += w.dreq.eq(1)
+
+        # ---- reader ports ----------------------------------------------------------------------------------------
+        for k, fs in self.readers.items():
+            p = "r_" + k
+            v = st.rd[p]
+            m.d.comb += st.rd_slot[p].eq(self.rd_slot[k])
+            out = self.rd[k]
+            for f in fs:
+                if f == "ftype": m.d.comb += out[f].eq(v.fc0[0:3])
+                elif f == "fp": m.d.comb += out[f].eq(v.fc0[4])
+                elif f == "ar": m.d.comb += out[f].eq(v.fc0[5])
+                elif f == "src_mode": m.d.comb += out[f].eq(v.fc1[6:8])
+                elif f == "src": m.d.comb += out[f].eq(Cat(*(v[f"src{j}"] for j in range(8))))
+                else: m.d.comb += out[f].eq(v[f])
         return m
 
 
