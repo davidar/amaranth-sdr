@@ -1,6 +1,9 @@
 """Run the bit-exact DSSS receiver model on an air recording and compare with airmac's float DSSS decode.
 
     OMP_NUM_THREADS=1 python -m amaranth_wifi.dsss_air AIR.npy --fc 2447e6 [--ref AIRMAC.json] [--secs S] [--out J]
+                                                         [--cck]
+
+--cck runs the model with CCK decode (DsssRxModel(cck=True)); the summary then counts the frames per rate.
 
 The reference is airmac's DsssRx (dsss.py's blind channel-matched receiver extended with the short preamble and
 CCK headers), whose per-file results airmac.py writes as <name>.airmac.json. A reference frame is
@@ -19,10 +22,10 @@ from . import dsss_fixed as D
 from . import fixed as fx
 
 
-def run_file(path, fc, lo=2429e6, secs=None, chunk=1_000_000):
+def run_file(path, fc, lo=2429e6, secs=None, chunk=1_000_000, cck=False):
     a = np.load(path, mmap_mode="r")
     n = len(a) if secs is None else min(len(a), int(secs * 60e6))
-    rx = D.DsssRxModel()
+    rx = D.DsssRxModel(cck=cck)
     for yr, yi in D.front60_chunks(a[:n], fx.inc_for(fc - lo), chunk):
         rx.feed(yr, yi)
     return rx
@@ -70,14 +73,18 @@ def main(argv=None):
     ap.add_argument("--secs", type=float, default=None)
     ap.add_argument("--ref")
     ap.add_argument("--out")
+    ap.add_argument("--cck", action="store_true", help="CCK decode (DsssRxModel(cck=True))")
     a = ap.parse_args(argv)
     t0 = time.time()
-    rx = run_file(a.path, a.fc, a.lo, a.secs)
+    rx = run_file(a.path, a.fc, a.lo, a.secs, cck=a.cck)
     res = {"file": a.path, "runtime_s": round(time.time() - t0, 1)}
     if a.ref:
         res.update(compare(rx, a.ref, a.secs))
     else:
         res["counters"] = dict(rx.cnt)
+    hdr = [f for f in rx.frames if f.n_start >= 0]
+    res["by_rate"] = {str(D.RATE_MBPS[r]): {"hdr_ok": sum(f.rate == r for f in hdr),
+                                            "fcs_ok": sum(f.rate == r and f.fcs_ok for f in hdr)} for r in range(4)}
     res["frames"] = [(f.n_sfd, f.preamble, D.RATE_MBPS[f.rate], f.length_us, f.nbytes, f.fcs_ok,
                       f.psdu[:16].hex() if f.fcs_ok else "", round(f.cfo_hz)) for f in rx.frames if f.n_start >= 0]
     s = json.dumps(res, indent=1)

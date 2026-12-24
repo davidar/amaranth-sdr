@@ -42,7 +42,11 @@ def _sx(v, w):
 
 
 class DsssRx(wiring.Component):
-    def __init__(self):
+    """cck: build option, CCK PSDU decode (5.5 and 11 Mbit/s; DSSS_NOTES "CCK decode"). Off (the default): the
+    header-only receiver, netlist unchanged."""
+
+    def __init__(self, cck=False):
+        self.cck_decode = bool(cck)
         sig = {
             "y_i": In(signed(16)), "y_q": In(signed(16)), "y_stb": In(1),
             "det_r": In(8, init=M.DET_R), "det_run": In(4, init=M.DET_RUN), "s_min": In(16, init=M.S_MIN >> 8),
@@ -61,6 +65,7 @@ class DsssRx(wiring.Component):
     def elaborate(self, platform):
         m = Module()
         SPS = M.SPS
+        dec = self.cck_decode
 
         # ------------------------------------------------------------------ sample counter, phase, delay line
         n = Signal(IDX); ph = Signal(range(SPS))
@@ -255,7 +260,7 @@ class DsssRx(wiring.Component):
                                          wfirst.eq(1), go.eq(1), go_dr.eq(sat(accr_f, M.D_W)),
                                          go_di.eq(sat(acci_f, M.D_W)), go_n.eq(n7)]
                 with m.Case(CCK):
-                    with m.If(n7 == cck_until):
+                    with m.If((n7 == cck_until) if not dec else C(0, 1)):
                         m.d.comb += cck_end_now.eq(1)
                         m.d.sync += [st.eq(GAP), gap_until.eq(n7 + M.IDLE_GAP), run.eq(0),
                                      self.rx_end.eq(1), self.fcs_ok.eq(0), self.ra_match.eq(0), self.ack.eq(0),
@@ -292,7 +297,17 @@ class DsssRx(wiring.Component):
         ur = Signal(signed(2 * M.D_W + 2)); ui = Signal(signed(2 * M.D_W + 2))
         m_rr = Signal(signed(M.D_W + 18)); m_ii = Signal(signed(M.D_W + 18))
         m_ir = Signal(signed(M.D_W + 18)); m_ri = Signal(signed(M.D_W + 18))
-        rbits = Signal(2); nrb = Signal(2); bidx = Signal(2)
+        if dec:
+            rbits = Signal(8); nrb = Signal(4); bidx = Signal(3)
+        else:
+            rbits = Signal(2); nrb = Signal(2); bidx = Signal(2)
+        # CCK symbols from the chip engine (dec only)
+        ce_on = Signal(); ce_start = Signal(); ce_start_n = Signal(IDX); ce_short = Signal()
+        cgo = Signal(); cgo_dr = Signal(signed(M.D_W)); cgo_di = Signal(signed(M.D_W)); cgo_n = Signal(IDX)
+        cgo_bits = Signal(6); cgo_first = Signal(); cgo_odd = Signal(); cgo_take = Signal()
+        csym = Signal(); cfirst = Signal(); codd = Signal(); cbits_r = Signal(6)
+        if dec:
+            m.d.sync += ce_start.eq(0)
         dqs = Signal()
         Rr8 = Signal(signed(18)); Ri8 = Signal(signed(18))
         m.d.comb += [Rr8.eq(R_r >> M.R_DROP), Ri8.eq(R_i >> M.R_DROP)]
@@ -310,7 +325,7 @@ class DsssRx(wiring.Component):
                          short.eq(0), ps.eq(PI)]
 
         def end_frame(nn):
-            return [st.eq(GAP), gap_until.eq(nn + M.IDLE_GAP), run.eq(0), ps.eq(PI)]
+            return [st.eq(GAP), gap_until.eq(nn + M.IDLE_GAP), run.eq(0), ps.eq(PI)] + ([ce_on.eq(0)] if dec else [])
 
         dq_now = Signal()
         m.d.comb += dq_now.eq(((sub == HD) & short) | ((sub == PS) & (rate == 1)))
@@ -318,6 +333,13 @@ class DsssRx(wiring.Component):
             with m.Case(PI):
                 with m.If(go & (st == FRAME)):
                     m.d.sync += [pdr.eq(go_dr), pdi.eq(go_di), pn.eq(go_n), ps.eq(PMUL), dqs.eq(dq_now)]
+                    if dec:
+                        m.d.sync += csym.eq(0)
+                if dec:
+                    with m.Elif(cgo & (st == CCK)):
+                        m.d.comb += cgo_take.eq(1)
+                        m.d.sync += [pdr.eq(cgo_dr), pdi.eq(cgo_di), pn.eq(cgo_n), ps.eq(PMUL), dqs.eq(1), csym.eq(1),
+                                     cfirst.eq(cgo_first), codd.eq(cgo_odd), cbits_r.eq(cgo_bits)]
             with m.Case(PMUL):
                 m.d.sync += [m_rr.eq(pdr * Rr8), m_ii.eq(pdi * Ri8), m_ir.eq(pdi * Rr8), m_ri.eq(pdr * Ri8),
                              ps.eq(PSUM)]
@@ -350,7 +372,13 @@ class DsssRx(wiring.Component):
                         m.d.comb += [cr.eq(-pdi), ci.eq(pdr)]
                 nrr = Signal(signed(M.R_W + 2)); nri = Signal(signed(M.R_W + 2))
                 m.d.comb += [nrr.eq(R_r - (R_r >> M.R_LEAK) + cr), nri.eq(R_i - (R_i >> M.R_LEAK) + ci)]
-                m.d.sync += [R_r.eq(sat(nrr, M.R_W)), R_i.eq(sat(nri, M.R_W)), weak.eq(weak_n),
+                if dec:
+                    seed = csym & cfirst              # the first CCK symbol re-seeds R on its own scale
+                    m.d.sync += [R_r.eq(Mux(seed, sat(cr << M.R_LEAK, M.R_W), sat(nrr, M.R_W))),
+                                 R_i.eq(Mux(seed, sat(ci << M.R_LEAK, M.R_W), sat(nri, M.R_W)))]
+                else:
+                    m.d.sync += [R_r.eq(sat(nrr, M.R_W)), R_i.eq(sat(nri, M.R_W))]
+                m.d.sync += [weak.eq(weak_n),
                              nsym.eq(Mux(nsym == 255, 255, nsym + 1)), bidx.eq(0), ps.eq(PBIT)]
                 with m.If(lost):
                     m.d.sync += [cnt["lost"].eq(cnt["lost"] + 1), R_r.eq(R_r), R_i.eq(R_i), nsym.eq(nsym)] + end_frame(pn)
@@ -359,12 +387,22 @@ class DsssRx(wiring.Component):
                                      self.ack.eq(0), self.cck.eq(0), self.lost.eq(1), self.ev_n.eq(pn)]
                 qq = Mux(self.dq_conj, -q, q)[:2]
                 # dibit (d0 first): 0 -> 00, 1 -> 01, 2 -> 11, 3 -> 10 ; rbits[0] = first bit
-                with m.If(~dqs):
-                    m.d.sync += [rbits.eq(Mux(q == 2, 1, 0)), nrb.eq(1)]
-                with m.Else():
-                    d0 = qq[1]
-                    d1 = qq[1] ^ qq[0]
-                    m.d.sync += [rbits.eq(Cat(d0, d1)), nrb.eq(2)]
+                if dec:
+                    qd = Signal(2)
+                    m.d.comb += qd.eq(q ^ Cat(C(0, 1), codd))          # odd CCK symbols carry an extra pi
+                    with m.If(csym):
+                        m.d.sync += [rbits.eq(Cat(qd[1], qd[1] ^ qd[0], cbits_r)), nrb.eq(Mux(rate == 3, 8, 4))]
+                    with m.Elif(~dqs):
+                        m.d.sync += [rbits.eq(Mux(q == 2, 1, 0)), nrb.eq(1)]
+                    with m.Else():
+                        m.d.sync += [rbits.eq(Cat(qq[1], qq[1] ^ qq[0])), nrb.eq(2)]
+                else:
+                    with m.If(~dqs):
+                        m.d.sync += [rbits.eq(Mux(q == 2, 1, 0)), nrb.eq(1)]
+                    with m.Else():
+                        d0 = qq[1]
+                        d1 = qq[1] ^ qq[0]
+                        m.d.sync += [rbits.eq(Cat(d0, d1)), nrb.eq(2)]
             with m.Case(PBIT):
                 r = rbits.bit_select(bidx, 1)
                 b = Signal()
@@ -383,6 +421,9 @@ class DsssRx(wiring.Component):
                         with m.If((s24 == M.PAT_LONG) | (s24 == M.PAT_SHORT)):
                             m.d.sync += [sub.eq(HD), short.eq(s24 == M.PAT_SHORT), locked.eq(1), hcnt.eq(0),
                                          crc16.eq(0xFFFF)]
+                            if dec:
+                                m.d.sync += [ce_start.eq(1), ce_on.eq(1), ce_start_n.eq(pn),
+                                             ce_short.eq(s24 == M.PAT_SHORT)]
                             with m.If(last_bit):
                                 m.d.sync += ps.eq(PI)
                         with m.Elif(last_bit):
@@ -472,9 +513,14 @@ class DsssRx(wiring.Component):
                     with m.If(rcode >= 2):
                         m.d.sync += [cnt["cck"].eq(cnt["cck"] + 1), st.eq(CCK),
                                      cck_until.eq(pn + (ln << 4) + (ln << 2))]
+                        if dec:
+                            m.d.sync += [sub.eq(PS), nbit.eq(0), byte.eq(0), nby.eq(0), crc32.eq(0xFFFFFFFF),
+                                         ra_ok.eq(1)]
                     with m.Else():
                         m.d.sync += [sub.eq(PS), nbit.eq(0), byte.eq(0), nby.eq(0), crc32.eq(0xFFFFFFFF),
                                      ra_ok.eq(1)]
+                        if dec:
+                            m.d.sync += ce_on.eq(0)
             with m.Case(PEND):
                 fcs_ok = crc32 == M.CRC_MAGIC
                 ftype = fc0[2:4]; subt = fc0[4:8]
@@ -492,20 +538,354 @@ class DsssRx(wiring.Component):
                              cnt["frames"].eq(cnt["frames"] + 1),
                              cnt["fcs_ok"].eq(cnt["fcs_ok"] + fcs_ok),
                              cnt["ack_req"].eq(cnt["ack_req"] + ackv)] + end_frame(pn)
+        if dec:
+            self._chip_engine(m, n, st, rate, ce_on, ce_start, ce_start_n, ce_short, cgo, cgo_dr, cgo_di,
+                              cgo_n, cgo_bits, cgo_first, cgo_odd, cgo_take,
+                              lambda nn: [st.eq(GAP), gap_until.eq(nn + M.IDLE_GAP), run.eq(0), ps.eq(PI), ce_on.eq(0)],
+                              CCK)
         return m
+
+    # ---------------------------------------------------------------------------------------------- CCK (cck=True)
+    def _chip_engine(self, m, n, st, rate, ce_on, ce_start, ce_start_n, ce_short, cgo, cgo_dr, cgo_di,
+                     cgo_n, cgo_bits, cgo_first, cgo_odd, cgo_take, abort_frame, CCK):
+        """Chip clock, interpolator, header early/late, CCK codeword search; bit-exact to DsssRxModel's _ce_* and
+        _cck_step. Symbols leave through cgo (held until the symbol processor takes them)."""
+        CF = M.CF
+        TW = IDX + CF
+        kill = Signal()
+        m.d.comb += kill.eq(ce_start | ~ce_on)
+        # y ring (32 samples) and the blank flag of each sample
+        m.submodules.cyr = cyr = memory.Memory(shape=32, depth=32, init=[])
+        cyw = cyr.write_port(); cyrd = cyr.read_port(domain="comb")
+        m.d.comb += [cyw.addr.eq(n[:5]), cyw.data.eq(Cat(self.y_i, self.y_q)), cyw.en.eq(self.y_stb)]
+        m.submodules.cbk = cbk = memory.Memory(shape=1, depth=32, init=[])
+        cbw = cbk.write_port(); cbr = cbk.read_port(domain="comb")
+        m.d.comb += [cbw.addr.eq(n[:5]), cbw.data.eq(self.blank), cbw.en.eq(self.y_stb)]
+        # interpolator taps, ROM [p][m] at address p * 8 + m
+        m.submodules.ctap = ctap = memory.Memory(shape=signed(16), depth=M.NPH * M.NTAP,
+                                                 init=[h for row in M.H_TAPS for h in row])
+        ctr = ctap.read_port(domain="comb")
+
+        # ---------------------------------------------------------------- chip clock and issue
+        tau = Signal(TW); kc = Signal(4); ctype = Signal(); hsym = Signal(6); nh = Signal(6)
+        scnt = Signal(2); sidx = Signal(2)                 # symbols issued (saturating at 2), index mod 4
+        corr = [Signal(signed(CF), name=f"ccorr{k}") for k in range(4)]
+        pend = Signal()                                     # a whole symbol issued, not yet handed to the stage
+        corr_a = Signal(signed(CF))
+        m.d.comb += corr_a.eq(Mux((kc == 0) & (scnt == 2), Array(corr)[(sidx - 2)[:2]], 0))
+        tau_e = Signal(TW); tr = Signal(TW)
+        m.d.comb += [tau_e.eq(tau + corr_a), tr.eq(tau_e + (1 << (CF - 5)))]
+        i0 = Signal(IDX); ph = Signal(4)
+        m.d.comb += [i0.eq(tr[CF:]), ph.eq(tr[CF - 4:CF])]
+        dav = Signal(IDX)
+        m.d.comb += dav.eq(n - i0 - (M.TAP_LEAD + 1))
+        mbusy = Signal(); mcnt = Signal(3)
+        j_i0 = Signal(IDX); j_p = Signal(4); j_kc = Signal(4); j_type = Signal(); j_lab = Signal(IDX)
+        last_k = Mux(ctype, 7, 10)
+        issue = Signal()
+        m.d.comb += issue.eq(~kill & ~mbusy & ~dav[-1] & ((kc != 0) | ~pend))
+        with m.If(ce_start):
+            m.d.sync += [tau.eq(((ce_start_n - M.WPOST) << CF) + M.TAU0), kc.eq(0), ctype.eq(0), hsym.eq(0),
+                         nh.eq(Mux(ce_short, 24, 48)), scnt.eq(0), sidx.eq(0), pend.eq(0), mbusy.eq(0)]
+        with m.Elif(issue):
+            m.d.sync += [tau.eq(tau_e + M.TAU_INC), j_i0.eq(i0), j_p.eq(ph), j_kc.eq(kc), j_type.eq(ctype),
+                         j_lab.eq(i0 + M.TAP_LEAD), mbusy.eq(1), mcnt.eq(0)]
+            with m.If(kc == last_k):
+                m.d.sync += [kc.eq(0), pend.eq(1), sidx.eq(sidx + 1), scnt.eq(Mux(scnt == 2, 2, scnt + 1))]
+                with m.If(~ctype):
+                    m.d.sync += hsym.eq(hsym + 1)
+                    with m.If(hsym + 1 == nh):
+                        m.d.sync += ctype.eq(1)
+            with m.Else():
+                m.d.sync += kc.eq(kc + 1)
+        with m.Elif(mbusy):
+            m.d.sync += mcnt.eq(mcnt + 1)
+            with m.If(mcnt == M.NTAP - 1):
+                m.d.sync += mbusy.eq(0)
+        # ---------------------------------------------------------------- MAC: 8 taps, two multipliers
+        m.d.comb += [cyrd.addr.eq((j_i0 - 3 + mcnt)[:5]), ctr.addr.eq(Cat(mcnt, j_p))]
+        a_v = Signal(); a_first = Signal(); a_last = Signal(); a_yi = Signal(signed(16)); a_yq = Signal(signed(16))
+        a_h = Signal(signed(16))
+        b_v = Signal(); b_first = Signal(); b_last = Signal()
+        b_pi = Signal(signed(32)); b_pq = Signal(signed(32))
+        acc_i = Signal(signed(36)); acc_q = Signal(signed(36)); c_done = Signal()
+        a_meta = Signal(4 + 1 + IDX); b_meta = Signal(4 + 1 + IDX); c_meta = Signal(4 + 1 + IDX)
+        m.d.sync += [a_v.eq(mbusy & ~kill), a_first.eq(mcnt == 0), a_last.eq(mcnt == M.NTAP - 1),
+                     a_yi.eq(cyrd.data[:16]), a_yq.eq(cyrd.data[16:]), a_h.eq(ctr.data),
+                     a_meta.eq(Cat(j_kc, j_type, j_lab))]
+        m.d.sync += [b_v.eq(a_v & ~kill), b_first.eq(a_first), b_last.eq(a_last), b_pi.eq(a_h * a_yi),
+                     b_pq.eq(a_h * a_yq), b_meta.eq(a_meta)]
+        m.d.sync += c_done.eq(b_v & b_last & ~kill)
+        with m.If(b_v):
+            m.d.sync += [acc_i.eq(Mux(b_first, 0, acc_i) + b_pi), acc_q.eq(Mux(b_first, 0, acc_q) + b_pq)]
+            with m.If(b_last):
+                m.d.sync += c_meta.eq(b_meta)
+        RM = M.R_CMAX
+
+        def satc(x):
+            return Mux(x > RM, RM, Mux(x < -RM, -RM, x))
+        ch_v = Signal(); ch_r = Signal(signed(18)); ch_i = Signal(signed(18))
+        ch_kc = Signal(4); ch_type = Signal(); ch_lab = Signal(IDX)
+        m.d.sync += [ch_v.eq(c_done & ~kill), ch_r.eq(satc(acc_i >> M.H_SHIFT)), ch_i.eq(satc(acc_q >> M.H_SHIFT)),
+                     Cat(ch_kc, ch_type, ch_lab).eq(c_meta)]
+
+        # ---------------------------------------------------------------- chip consumer: Z/E-L sums, CCK chip buffer
+        zr = Signal(signed(22)); zi = Signal(signed(22)); er = Signal(signed(23)); ei = Signal(signed(23))
+        pr_r = Signal(signed(18)); pr_i = Signal(signed(18))
+        cb = [[Signal(signed(18), name=f"cb{k}{c}") for c in "ri"] for k in range(8)]
+        full = Signal(); f_type = Signal(); f_lab = Signal(IDX)
+        f_zr = Signal(signed(22)); f_zi = Signal(signed(22)); f_er = Signal(signed(23)); f_ei = Signal(signed(23))
+        bk = Array([C(1 if b > 0 else 0, 1) for b in M.BARKER])
+        b_now = bk[ch_kc]; b_prev = bk[(ch_kc - 1)[:4]]
+
+        def pm(pos, x):
+            return Mux(pos, x, -x)
+        nzr = Signal(signed(22)); nzi = Signal(signed(22)); ner = Signal(signed(23)); nei = Signal(signed(23))
+        k0 = ch_kc == 0
+        m.d.comb += [nzr.eq(Mux(k0, 0, zr) + pm(b_now, ch_r)), nzi.eq(Mux(k0, 0, zi) + pm(b_now, ch_i)),
+                     ner.eq(Mux(k0, 0, er + pm(b_prev, ch_r) - pm(b_now, pr_r))),
+                     nei.eq(Mux(k0, 0, ei + pm(b_prev, ch_i) - pm(b_now, pr_i)))]
+        # carrier offset: V over the header's chip pairs (all symbols but the last), phi = Im V / Re V by a
+        # sequential division during the last header symbol, CCK chips times (1 - j theta_k) one clock later.
+        # Four multipliers, shared: header rq_k conj(rq_(k-1)), CCK theta x chip.
+        chs = Signal(6)                                     # header symbols whose chips have passed
+        vacc_r = Signal(signed(40)); vacc_i = Signal(signed(40))
+        phi = Signal(signed(10)); th = Signal(signed(14))
+        m.d.comb += th.eq((Cat(C(1, 1), ch_kc[:3]) - 8) * phi)     # (2k - 7) phi
+        rq_r = Signal(signed(13)); rq_i = Signal(signed(13)); pq_r = Signal(signed(13)); pq_i = Signal(signed(13))
+        m.d.comb += [rq_r.eq(ch_r >> M.V_SH), rq_i.eq(ch_i >> M.V_SH), pq_r.eq(pr_r >> M.V_SH),
+                     pq_i.eq(pr_i >> M.V_SH)]
+        ma = [Signal(signed(18), name=f"cva{k}") for k in range(4)]
+        mb = [Signal(signed(14), name=f"cvb{k}") for k in range(4)]
+        mq = [Signal(signed(32), name=f"cvp{k}") for k in range(4)]
+        with m.If(ch_type):
+            m.d.comb += [ma[0].eq(ch_i), mb[0].eq(th), ma[1].eq(ch_r), mb[1].eq(th)]
+        with m.Else():
+            m.d.comb += [ma[0].eq(rq_r), mb[0].eq(pq_r), ma[1].eq(rq_i), mb[1].eq(pq_i),
+                         ma[2].eq(rq_i), mb[2].eq(pq_r), ma[3].eq(rq_r), mb[3].eq(pq_i)]
+        m.d.sync += [mq[k].eq(ma[k] * mb[k]) for k in range(4)]
+        v_v = Signal(); v_pos = Signal()
+        m.d.sync += [v_v.eq(ch_v & ~ch_type & (ch_kc != 0) & (chs < nh - 1) & ~kill), v_pos.eq(b_now == b_prev)]
+        vsr = Signal(signed(33)); vsi = Signal(signed(33))
+        m.d.comb += [vsr.eq(mq[0] + mq[1]), vsi.eq(mq[2] - mq[3])]
+        with m.If(v_v):
+            m.d.sync += [vacc_r.eq(vacc_r + Mux(v_pos, vsr, -vsr)), vacc_i.eq(vacc_i + Mux(v_pos, vsi, -vsi))]
+        d_v = Signal(); d_kc = Signal(3); d_lab = Signal(IDX); d_r = Signal(signed(18)); d_i = Signal(signed(18))
+        m.d.sync += [d_v.eq(ch_v & ch_type & ~kill), d_kc.eq(ch_kc[:3]), d_lab.eq(ch_lab), d_r.eq(ch_r), d_i.eq(ch_i)]
+        rr2 = Signal(signed(20)); ri2 = Signal(signed(20))
+        m.d.comb += [rr2.eq(d_r + (mq[0] >> (M.PH_F + 1))), ri2.eq(d_i - (mq[1] >> (M.PH_F + 1)))]
+        # division: |Im V| << PH_F / Re V, quotient bits 8..0 after a saturation test
+        dv_go = Signal(); dv_run = Signal(); dv_b = Signal(4); dv_rem = Signal(56); dv_den = Signal(40)
+        dv_neg = Signal(); dv_q = Signal(9)
+        with m.If(ch_v & ~ch_type & (ch_kc == 10)):
+            m.d.sync += chs.eq(chs + 1)
+        dv_go1 = Signal()
+        m.d.sync += [dv_go1.eq(ch_v & ~ch_type & (ch_kc == 10) & (chs == nh - 2) & ~kill), dv_go.eq(dv_go1 & ~kill)]
+        sat_go = Signal(); avi = Signal(40)
+        m.d.comb += [avi.eq(Mux(vacc_i < 0, -vacc_i, vacc_i)), sat_go.eq((avi << M.PH_F) >= (vacc_r << 9))]
+        with m.If(dv_go):                                  # the symbol's last pair is in V (two clocks after it)
+            with m.If(vacc_r <= 0):
+                m.d.sync += phi.eq(0)
+            with m.Elif(sat_go):
+                m.d.sync += phi.eq(Mux(vacc_i < 0, -M.PHI_MAX, M.PHI_MAX))
+            with m.Else():
+                m.d.sync += [dv_run.eq(1), dv_b.eq(8), dv_q.eq(0), dv_neg.eq(vacc_i < 0), dv_den.eq(vacc_r),
+                             dv_rem.eq(avi << M.PH_F)]
+        with m.If(dv_run):
+            sh = Signal(56)
+            m.d.comb += sh.eq(dv_den << dv_b)
+            nq = Signal(9)
+            m.d.comb += nq.eq(dv_q | Mux(dv_rem >= sh, C(1, 9) << dv_b, 0))
+            with m.If(dv_rem >= sh):
+                m.d.sync += dv_rem.eq(dv_rem - sh)
+            m.d.sync += [dv_q.eq(nq), dv_b.eq(dv_b - 1)]
+            with m.If(dv_b == 0):
+                m.d.sync += [dv_run.eq(0), phi.eq(Mux(dv_neg, -nq, nq))]
+        with m.If(kill):
+            m.d.sync += [chs.eq(0), vacc_r.eq(0), vacc_i.eq(0), dv_run.eq(0), phi.eq(0)]
+        with m.If(ch_v):
+            m.d.sync += [pr_r.eq(ch_r), pr_i.eq(ch_i)]
+            with m.If(~ch_type):
+                m.d.sync += [zr.eq(nzr), zi.eq(nzi), er.eq(ner), ei.eq(nei)]
+                with m.If(ch_kc == 10):
+                    m.d.sync += [full.eq(1), f_type.eq(0), f_zr.eq(nzr), f_zi.eq(nzi), f_er.eq(ner), f_ei.eq(nei)]
+        with m.If(d_v):
+            for k in range(8):
+                with m.If(d_kc == k):
+                    m.d.sync += [cb[k][0].eq(satc(rr2)), cb[k][1].eq(satc(ri2))]
+            with m.If(d_kc == 7):
+                m.d.sync += [full.eq(1), f_type.eq(1), f_lab.eq(d_lab)]
+
+        # ---------------------------------------------------------------- symbol stage
+        sb = [[Signal(signed(18), name=f"sb{k}{c}") for c in "ri"] for k in range(8)]
+        s_lab = Signal(IDX)
+        hdone = Signal(6); ssidx = Signal(2)               # header symbols done; symbol index mod 4 (for corr)
+        prev_r = Signal(signed(18)); prev_i = Signal(signed(18)); shc = Signal(range(2 * 18 + 1))
+        ck = Signal(); ckodd = Signal()                     # first CCK symbol done; odd symbol
+        # two multipliers, shared by the steps: mp = ma * mb one clock later
+        ma0 = Signal(signed(18)); mb0 = Signal(signed(18)); ma1 = Signal(signed(18)); mb1 = Signal(signed(18))
+        mp0 = Signal(signed(36)); mp1 = Signal(signed(36))
+        m.d.sync += [mp0.eq(ma0 * mb0), mp1.eq(ma1 * mb1)]
+        # codeword search, two stages: C of candidate cc, then the metric against the best so far
+        cc = Signal(6); c1_v = Signal(); c1_c = Signal(6); c1_r = Signal(signed(22)); c1_i = Signal(signed(22))
+        bm = Signal(23); bcand = Signal(6); bc_r = Signal(signed(22)); bc_i = Signal(signed(22))
+        r11 = rate == 3
+
+        def cand(c, sfx):
+            a = Signal(2, name="p2" + sfx); b = Signal(2, name="p3" + sfx); d = Signal(2, name="p4" + sfx)
+            with m.If(r11):
+                m.d.comb += [a.eq(c[4:6]), b.eq(c[2:4]), d.eq(c[0:2])]
+            with m.Else():                               # 5.5: phi2 = pi/2 + d2 pi, phi3 = 0, phi4 = d3 pi
+                m.d.comb += [a.eq(Cat(C(1, 1), c[1])), b.eq(0), d.eq(Cat(C(0, 1), c[0]))]
+            return a, b, d
+
+        def exps(a, b, c):
+            return [(a + b + c)[:2], (b + c)[:2], (a + c)[:2], c, (a + b)[:2], b, a, C(0, 2)]
+
+        def rotc(re, im, e):
+            # (re + j im) j^-e
+            orr = Signal(signed(19)); oi = Signal(signed(19))
+            with m.Switch(e):
+                with m.Case(0): m.d.comb += [orr.eq(re), oi.eq(im)]
+                with m.Case(1): m.d.comb += [orr.eq(im), oi.eq(-re)]
+                with m.Case(2): m.d.comb += [orr.eq(-re), oi.eq(-im)]
+                with m.Case(3): m.d.comb += [orr.eq(-im), oi.eq(re)]
+            return orr, oi
+        ex = exps(*cand(cc, "s"))
+        acr = 0; aci = 0
+        for k in range(8):
+            vr, vi = rotc(sb[k][0], sb[k][1], ex[k])
+            if M.CCK_COVER[k] > 0:
+                acr = acr + vr; aci = aci + vi
+            else:
+                acr = acr - vr; aci = aci - vi
+        ncand = Mux(r11, 63, 3)
+        mabs_r = Signal(22); mabs_i = Signal(22); mt = Signal(23)
+        m.d.comb += [mabs_r.eq(Mux(c1_r < 0, -c1_r, c1_r)), mabs_i.eq(Mux(c1_i < 0, -c1_i, c1_i)),
+                     mt.eq(Mux(mabs_r >= mabs_i, mabs_r + (mabs_i >> 1), mabs_i + (mabs_r >> 1)))]
+        better = c1_v & ((mt > bm) | (c1_c == 0))
+        # early/late of the chosen codeword, sequential over k = 1..7
+        bex = Array(exps(*cand(bcand, "b")))
+        cov = Array([C(1 if c > 0 else 0, 1) for c in M.CCK_COVER])
+        dk = Signal(3); dmr = Signal(signed(22)); dmi = Signal(signed(22))
+        sbr = Array([sb[k][0] for k in range(8)]); sbi = Array([sb[k][1] for k in range(8)])
+        km1 = Signal(3)
+        m.d.comb += km1.eq(dk - 1)
+        ar_, ai_ = rotc(sbr[dk], sbi[dk], bex[km1])
+        br_, bi_ = rotc(sbr[km1], sbi[km1], bex[dk])
+        cq_r = Signal(signed(18)); cq_i = Signal(signed(18))
+        m.d.comb += [cq_r.eq(bc_r >> M.CQ_SH), cq_i.eq(bc_i >> M.CQ_SH)]
+        esum = Signal(signed(37))
+        m.d.comb += esum.eq(mp0 + mp1)
+        dsh = Signal(signed(37))
+        m.d.comb += dsh.eq(esum >> shc)
+        DH = (1 << (M.D_W - 1)) - 1
+
+        def satd(x):
+            return Mux(x > DH, DH, Mux(x < -DH - 1, -DH - 1, x))
+        bl = Signal(range(19))
+        zq_r = Signal(signed(18)); zq_i = Signal(signed(18))
+        azr = Signal(18); azi = Signal(18); maxz = Signal(18)
+        m.d.comb += [azr.eq(Mux(zq_r < 0, -zq_r, zq_r)), azi.eq(Mux(zq_i < 0, -zq_i, zq_i)),
+                     maxz.eq(Mux(azr >= azi, azr, azi))]
+        for i in range(18):
+            with m.If(maxz[i]):
+                m.d.comb += bl.eq(i + 1)
+
+        def step(x, mag):
+            return Mux(x > 0, mag, Mux(x < 0, -mag, 0))
+        with m.FSM(name="cksym") as fsm:
+            with m.State("IDLE"):
+                with m.If(full & ~kill):
+                    m.d.sync += [full.eq(0), pend.eq(0)]
+                    with m.If(~f_type):
+                        m.d.sync += [ma0.eq(f_zr >> M.ZQ_SH), mb0.eq(f_er >> M.ZD_SH),
+                                     ma1.eq(f_zi >> M.ZQ_SH), mb1.eq(f_ei >> M.ZD_SH),
+                                     zq_r.eq(f_zr >> M.ZQ_SH), zq_i.eq(f_zi >> M.ZQ_SH)]
+                        m.next = "HM"
+                    with m.Else():
+                        m.d.sync += [s_lab.eq(f_lab)] + [sb[k][c].eq(cb[k][c]) for k in range(8) for c in range(2)]
+                        m.next = "CWAIT"
+            with m.State("HM"):                          # products in flight
+                m.next = "HE"
+            with m.State("HE"):
+                m.d.sync += [Array(corr)[ssidx].eq(step(esum, M.STEP_HDR)), ssidx.eq(ssidx + 1),
+                             hdone.eq(hdone + 1)]
+                with m.If(hdone + 1 == nh):
+                    m.d.sync += [prev_r.eq(zq_r), prev_i.eq(zq_i),
+                                 shc.eq(Mux(2 * bl > M.SHC_K, 2 * bl - M.SHC_K, 0)), ck.eq(0), ckodd.eq(0)]
+                m.next = "IDLE"
+            with m.State("CWAIT"):                       # the header's rate decides 5.5 / 11
+                with m.If(st == CCK):
+                    m.d.sync += [cc.eq(0), c1_v.eq(0)]
+                    m.next = "SEARCH"
+            with m.State("SEARCH"):
+                m.d.sync += [c1_v.eq(1), c1_c.eq(cc), c1_r.eq(acr), c1_i.eq(aci)]
+                with m.If(better):
+                    m.d.sync += [bm.eq(mt), bcand.eq(c1_c), bc_r.eq(c1_r), bc_i.eq(c1_i)]
+                with m.If(cc == ncand):
+                    m.next = "SLAST"
+                with m.Else():
+                    m.d.sync += cc.eq(cc + 1)
+            with m.State("SLAST"):
+                with m.If(better):
+                    m.d.sync += [bm.eq(mt), bcand.eq(c1_c), bc_r.eq(c1_r), bc_i.eq(c1_i)]
+                m.d.sync += [dk.eq(1), dmr.eq(0), dmi.eq(0)]
+                m.next = "EL"
+            with m.State("EL"):
+                ta = Mux(cov[km1], ar_, -ar_); tb = Mux(cov[dk], br_, -br_)
+                tai = Mux(cov[km1], ai_, -ai_); tbi = Mux(cov[dk], bi_, -bi_)
+                m.d.sync += [dmr.eq(dmr + ta - tb), dmi.eq(dmi + tai - tbi), dk.eq(dk + 1)]
+                with m.If(dk == 7):
+                    m.next = "M1"
+            with m.State("M1"):
+                m.d.sync += [ma0.eq(cq_r), mb0.eq(dmr >> M.CD_SH), ma1.eq(cq_i), mb1.eq(dmi >> M.CD_SH)]
+                m.next = "M2"
+            with m.State("M2"):
+                m.d.sync += [ma0.eq(cq_r), mb0.eq(prev_r), ma1.eq(cq_i), mb1.eq(prev_i)]
+                m.next = "M3"
+            with m.State("M3"):                          # mp = the early/late products
+                m.d.sync += [Array(corr)[ssidx].eq(step(esum, M.STEP_CCK)), ssidx.eq(ssidx + 1),
+                             ma0.eq(cq_i), mb0.eq(prev_r), ma1.eq(-cq_r), mb1.eq(prev_i)]
+                m.next = "M4"
+            with m.State("M4"):                          # d_r
+                m.d.sync += cgo_dr.eq(satd(dsh))
+                m.next = "M5"
+            with m.State("M5"):                          # d_i
+                m.d.sync += [cgo_di.eq(satd(dsh)), prev_r.eq(cq_r), prev_i.eq(cq_i)]
+                m.next = "BLANK"
+            with m.State("BLANK"):
+                m.d.comb += cbr.addr.eq(s_lab[:5])
+                with m.If(cbr.data):
+                    m.d.sync += abort_frame(s_lab)
+                    m.next = "IDLE"
+                with m.Else():
+                    with m.If(r11):
+                        m.d.sync += cgo_bits.eq(Cat(bcand[5], bcand[4], bcand[3], bcand[2], bcand[1], bcand[0]))
+                    with m.Else():
+                        m.d.sync += cgo_bits.eq(Cat(bcand[1], bcand[0], C(0, 4)))
+                    m.d.sync += [cgo.eq(1), cgo_n.eq(s_lab + M.CCK_LAG), cgo_first.eq(~ck), cgo_odd.eq(ckodd)]
+                    m.next = "GO"
+            with m.State("GO"):
+                with m.If(cgo_take):
+                    m.d.sync += [cgo.eq(0), ck.eq(1), ckodd.eq(~ckodd)]
+                    m.next = "IDLE"
+        with m.If(kill):
+            m.d.sync += [full.eq(0), cgo.eq(0), hdone.eq(0), ssidx.eq(0), fsm.state.eq(0)]
 
 
 def main(argv=None):
-    """python -m amaranth_wifi.dsssrx OUTDIR: Yosys synth_xilinx (xc7) out-of-context estimate of DsssRx.
-    yosys on PATH, AMARANTH_USE_YOSYS=system."""
+    """python -m amaranth_wifi.dsssrx OUTDIR [--cck]: Yosys synth_xilinx (xc7) out-of-context estimate of DsssRx
+    (with the option given). yosys on PATH, AMARANTH_USE_YOSYS=system."""
     import os, subprocess, sys
     from amaranth.back import rtlil
     argv = sys.argv[1:] if argv is None else argv
-    out = argv[0]
+    kw = {k: True for k in ("cck",) if "--" + k in argv}
+    out = [a for a in argv if not a.startswith("--")][0]
     os.makedirs(out, exist_ok=True)
     il = os.path.join(out, "dsssrx.il")
     with open(il, "w") as f:
-        f.write(rtlil.convert(DsssRx(), name="dsssrx"))
+        f.write(rtlil.convert(DsssRx(**kw), name="dsssrx"))
     log = os.path.join(out, "dsssrx.xc7.log")
     subprocess.run([os.environ.get("YOSYS", "yosys"), "-q", "-l", log, "-p",
                     f"read_rtlil {il}; synth_xilinx -family xc7 -top dsssrx; stat"], check=True,

@@ -33,3 +33,9 @@ First release, split out of a private SDR project.
   They used the receiver's end flag, which still holds the previous frame's value at the next start, so the octets
   of a frame after a header-only CCK frame were dropped from the word stream. EOF [20] keeps meaning "CCK header
   only" (`ApWords` reports it as `header_only`).
+- `DsssRx(cck=True)`: CCK PSDU decode at 5.5 and 11 Mbit/s (clause 16.3.6.6), long and short preamble: a chip
+  clock from the SFD with a matched-filter interpolator, early-late timing and a carrier-offset derotation estimated
+  on the header; codeword search over Equation 16-1; bytes, FCS, RA match and ACK request as for the Barker rates.
+  Bit-exact model `DsssRxModel(cck=True)`, sensitivity study `cckswep`. `WifiAp(rx_cck=True)` passes it on. Off by
+  default (netlist unchanged).
+- `dsss_air --cck`, `python -m amaranth_wifi.dsssrx OUTDIR --cck`.

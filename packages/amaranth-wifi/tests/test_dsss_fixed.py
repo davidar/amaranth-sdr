@@ -1,5 +1,6 @@
 """The bit-exact DSSS receiver model (dsss_fixed): loopback at 1 and 2 Mbit/s with carrier offset, timing offset and
-noise; false-alarm checks; the chunked front end; header CRC; the transmitter model against the standard's
+noise; CCK at 5.5 and 11 Mbit/s with cck=True (codewords against Equation 16-1, LENGTH and its extension bit,
+loopback with a transmitter clock offset); false-alarm checks; the chunked front end; header CRC; the transmitter model against the standard's
 constants; air recordings against airmac's float DSSS receiver (marker `air`)."""
 import os
 import zlib
@@ -47,6 +48,49 @@ def test_loopback_cfo_timing(rate, short, cfo):
         f = [f for f in rx.frames if f.fcs_ok][0]
         assert abs(f.cfo_hz - cfo) < 8e3
     assert ok == 4
+
+
+def test_cck_codewords_equation_16_1():
+    """cck_exps / CCK_COVER give Equation 16-1's chips for every (phi2, phi3, phi4), phi1 = 0, and the 5.5 Mbit/s
+    candidates are the four with phi2 = d2 pi + pi/2, phi3 = 0, phi4 = d3 pi (16.3.6.6.2)."""
+    for p2 in range(4):
+        for p3 in range(4):
+            for p4 in range(4):
+                f2, f3, f4 = (np.pi / 2 * p for p in (p2, p3, p4))
+                ref = np.exp(1j * np.array([f2 + f3 + f4, f3 + f4, f2 + f4, f4, f2 + f3, f3, f2, 0.0]))
+                ref *= np.array([1, 1, 1, -1, 1, 1, -1, 1])
+                got = np.array(D.CCK_COVER) * 1j ** np.array(D.cck_exps(p2, p3, p4))
+                assert np.allclose(got, ref)
+    assert D.cck_cands(2) == [(1, 0, 0), (1, 0, 2), (3, 0, 0), (3, 0, 2)]
+    assert [D.cck_bits(c, 2) for c in D.cck_cands(2)] == [[0, 0], [0, 1], [1, 0], [1, 1]]
+    assert all(D.cck_phases([0, 0] + D.cck_bits(c, 3), 3)[1:] == c for c in D.cck_cands(3))
+
+
+@pytest.mark.parametrize("nbytes", [14, 100, 1023, 1024, 1500])
+@pytest.mark.parametrize("rate", [2, 3])
+def test_cck_length_round_trip(rate, nbytes):
+    """LENGTH (us) and the length-extension bit of 16.2.3.6 give back the octet count."""
+    ln, ext = D.cck_length(nbytes, rate)
+    assert D.psdu_bytes(rate, ln, ext << 7) == nbytes
+
+
+@pytest.mark.parametrize("rate,short", [(2, False), (2, True), (3, False), (3, True)])
+@pytest.mark.parametrize("ppm", [-25.0, 0.0, 25.0])
+def test_cck_loopback(rate, short, ppm):
+    """CCK PSDUs decoded with cck=True: carrier and chip clock off by the same ppm (2.437 GHz), 12 dB; without
+    the option the same frames end header-only (cck=1, no bytes)."""
+    rng = np.random.default_rng(int(ppm) + 100 + 10 * rate + short)
+    for k in range(2):
+        psdu = E.data_frame(40, rng)
+        x = D.tx_frame_any(psdu, rate, short, ppm=ppm)
+        i, q = E.channel(x, 12, rng, ppm * 2437.0, int(rng.integers(0, 60)))
+        rx = D.receive60(i, q, 0, mac=E.MAC, cck=True)
+        assert [f.psdu for f in rx.frames if f.fcs_ok] == [psdu]
+        ends = [e for e in rx.events if e[0] == "end"]
+        assert ends[-1][2:6] == (1, 1, 1, 0)
+        rx0 = D.receive60(i, q, 0, mac=E.MAC)
+        ends0 = [e for e in rx0.events if e[0] == "end"]
+        assert ends0[-1][5] == 1 and not [e for e in rx0.events if e[0] == "byte"]
 
 
 def test_no_false_frames_on_noise():

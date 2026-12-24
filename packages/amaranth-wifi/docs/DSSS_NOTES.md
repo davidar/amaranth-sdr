@@ -1,4 +1,4 @@
-# DSSS receive and ACK path for the access point (802.11 clause 15/16, 1 and 2 Mbit/s)
+# DSSS receive and ACK path for the access point (802.11 clause 15/16: 1 and 2 Mbit/s, CCK 5.5 and 11 Mbit/s)
 
 Status: simulation only (pysim + numpy). Nothing here has run on hardware or been through Vivado.
 
@@ -15,7 +15,8 @@ Files:
 | `dsssrx.py` | `DsssRx`, Amaranth, bit-exact to `DsssRxModel` (same events, same sample indices, same counters) |
 | `dssstx.py` | `DsssTx`, Amaranth, bit-exact to `golden_tx` (generic 1/2 Mbit/s PSDU path plus an ACK fast path) |
 | `dsss_eval.py` | studies: `resampler`, `sweep`, `sens1024`, `cfo`, `mask` (CLI) |
-| `dsss_air.py` | runs the model on an air recording and compares it with airmac's float DSSS receiver |
+| `cckswep.py` | CCK sensitivity: the model against a float decoder given the true timing and carrier offset (CLI) |
+| `dsss_air.py` | runs the model on an air recording and compares it with airmac's float DSSS receiver (`--cck`) |
 | `test_dsss_fixed.py`, `test_dsssrx.py`, `test_dssstx.py` | tests (the `air` marker needs user recordings, `AMARANTH_WIFI_AIR_DIR`) |
 
 Clause numbers are from IEEE 802.11-2024. No text from it is in these files.
@@ -150,6 +151,95 @@ Times from the end of the last PSDU symbol at the ADC input:
 The end event's `ev_n` is deterministic (±1 sample against the true end), so the ACK can be scheduled on the
 sample clock: T(60 MS/s) = 3·ev_n + constant.
 
+## CCK decode (`DsssRx(cck=True)`, clause 16.3.6.6)
+
+A build option. Off (the default), the receiver is the header-only one above and its netlist is unchanged
+(`test_cck_off_netlist_unchanged`); CCK frames end with `rx_end` cck=1 after the LENGTH hold. On, the PSDU of a
+5.5 or 11 Mbit/s frame (long or short preamble) comes out on the same byte stream as the Barker rates', with the
+FCS check, RA match and ACK request, and the frame ends with cck=0, so a MAC that already takes 1/2 Mbit/s frames
+(ApMac) takes CCK frames unchanged. `cck` = 1 at `rx_end` keeps meaning "header only, PSDU not decoded".
+
+### Chip clock
+
+The header is 1 Mchip/s Barker on the 20 MS/s grid the rest of the receiver uses; CCK chips are 11 Mchip/s with
+no symbol-rate structure to window on, so the option adds a chip clock that starts at the SFD and runs to the
+frame's end:
+
+- tau, the time of the next chip in 20 MS/s samples with 20 fraction bits, steps by 20/11. It starts on header chip
+  0, 1.5 samples after the SFD symbol's window end (measured: chip 0's centre lies 1.57 ± 0.33 samples after it
+  over timing offsets).
+- Each chip is an 8-tap polyphase interpolation of y (16 phases, tau rounded to 1/16 sample). The taps are a chip
+  matched filter (the sinc interpolant of y averaged over one chip), Kaiser-windowed (beta 5) over ±4 samples.
+  Against plain sinc interpolation the matched filter halves the 11 Mbit/s codeword error rate at 2-6 dB (float,
+  genie timing). Chips saturate to 18 bits.
+- Timing: a bang-bang early-late detector, Re(conj(C) D) with D = sum (conj(c_(k-1)) r_k - conj(c_k) r_(k-1)) over
+  the symbol (Barker chips on the header, the decided codeword on the PSDU), moves tau by 1/32 sample per header
+  symbol and 1/256 per CCK symbol, applied two symbols later. The header symbols train it (48 long, 24 short); with
+  ±60 ppm of clock offset alone, 1000-octet frames still decode.
+- Carrier offset: the receiver's differential decoding tolerates a constant phase step per symbol, but at 11
+  Mchip/s the rotation inside one CCK symbol costs correlation (11 Mbit/s byte errors appeared above ~100 kHz). The
+  header gives the step per chip, phi = arg sum b_k b_(k-1) r_k conj(r_(k-1)) (all header symbols but the last,
+  small-angle Im/Re by a sequential division during the last one), and every CCK chip k is multiplied by
+  (1 - j (k - 3.5) phi), a rotation about the symbol's centre. |phi| is clamped at 0.125 rad per chip (~219 kHz).
+
+### Symbols
+
+- Codeword: the eight chips are correlated with all 64 (11 Mbit/s) or 4 (5.5 Mbit/s) codewords of Equation 16-1
+  with phi1 = 0, one candidate per clock; the largest max(|Re|, |Im|) + min/2 wins (the first on a tie).
+- phi1: the winning correlation times the conjugate of the previous symbol's (for the first PSDU symbol, the last
+  header symbol's Barker correlation: a +1 Barker chip and a +1 CCK chip are the same carrier phase) goes into the
+  existing DQPSK decision against the decision-directed reference R, which the first CCK symbol re-seeds on its
+  own scale. Table 16-9's extra pi on odd symbols is taken off before the dibit map.
+- Bits: phi1's dibit, then the codeword's (d2..d7 at 11 Mbit/s binary-coded, Table 16-11; d2 from phi2 and d3 from
+  phi4 at 5.5 Mbit/s, Table 16-10), through the descrambler, as at 1/2 Mbit/s. The octet count is LENGTH with the
+  length-extension bit (16.2.3.6); the frame ends after the last octet, or as "lost" by the same weak-symbol rule
+  as the Barker rates.
+- Events: a CCK symbol's sample index is the y index of its last chip's last tap plus 4, so a CCK frame's end
+  event lies 0.5 sample later against the true end than a Barker frame's (6.9 against 6.3 samples, measured over
+  timing offsets): the ACK is timed by the same constant. `blank` covering a symbol's last tap ends the frame.
+
+### Clocks (120 MHz, 20 MS/s in)
+
+A chip takes 9 clocks of the 10.9 available (8 taps on two multipliers, one clock to issue). A CCK symbol's search,
+early-late and differential product take about 80 clocks of the 87 per 11 Mbit/s symbol; while the symbol stage is
+busy the chip engine holds the next symbol's first chip and catches up afterwards (a 32-sample ring of y and of the
+blank flags). Slower clocks per sample than 6 do not keep up at 11 Mbit/s.
+
+### Numbers
+
+Sensitivity, `python -m amaranth_wifi.cckswep --rates 2,3 --frames 40 [--short | --cfo]` (paired AWGN against the
+genie decoder, SNR for 90 % of frames FCS-good; exits 1 above the 1.5 dB loss limit):
+
+| preamble | rate | model | genie | loss |
+|---|---|---|---|---|
+| long | 5.5 Mbit/s | 5.78 dB | 5.43 dB | 0.35 dB |
+| long | 11 Mbit/s | 9.92 dB | 9.00 dB | 0.92 dB |
+| short | 5.5 Mbit/s | 6.33 dB | 5.63 dB | 0.71 dB |
+| short | 11 Mbit/s | 9.94 dB | 8.91 dB | 1.03 dB |
+
+`--cfo` (30 frames per point, SNR near the 90 % point, carrier offset 0 to 146 kHz = 60 ppm at 2437 MHz): 14-21 of 30
+at 5.5 Mbit/s and 16-25 of 30 at 11 Mbit/s with no trend over the offset, i.e. flat across the range.
+
+Cost, `python -m amaranth_wifi.dsssrx OUT --cck` (Yosys `synth_xilinx`, 7-series; FF = FDRE + FDSE):
+
+| configuration | LUT | FF | DSP48 | CARRY4 | RAM32M | RAMB18 |
+|---|---|---|---|---|---|---|
+| default | 3348 | 2543 | 11 | 372 | 9 | 1 |
+| `cck=True` | 6753 | 4322 | 20 | 784 | 16 | 1 |
+
+On recorded air (`dsss_air --cck`) every 1 Mbit/s frame decodes as without the option. The recordings at hand hold
+only a few 5.5 Mbit/s headers, at levels where 1 Mbit/s frames in the same files mostly fail their FCS too, so no CCK
+PSDU from real hardware has been checked yet.
+
+### Limits
+
+- CCK only (PBCC is not decoded; its frames end header-only).
+- The ACK to a CCK frame goes out like the ACK to a 1/2 Mbit/s frame: DSSS 1 Mbit/s, long preamble (DsssTx has no
+  CCK transmitter). 10.6.6.5 derives the response rate from the BSS's basic rates and the received rate, so in a
+  BSS whose basic rates are OFDM a strict reading asks for another rate; clients receive any DSSS rate, and access
+  points measured on air ACK DSSS frames at 1 Mbit/s, but this is not checked against a CCK-only client.
+- One frame at a time, as for the Barker rates.
+
 ## Transmitter
 
 `DsssTx` takes `arm` with (rate, short, length, add_fcs) and a byte stream, or `ack` with (ack_ra, ack_dur), which
@@ -223,8 +313,8 @@ TX symbol ROM sits in LUTs (3 × 60 × 16 bits); a RAMB18 would save ~300 LUT if
 - Sensitivity is about 2.5 dB worse than the near-ideal float reference at the very bottom (−3 dB SNR frames are
   missed). Candidates: a longer boxcar for detection (16 -> 32 symbols) or a lower DET_R with the no_sync guard
   catching the extra false acquisitions.
-- CCK PSDU decode is not built (header only, as specified). A phone that sends its association at 5.5/11 Mbit/s
-  CCK gets no ACK. The stations recorded so far use 1 Mbit/s for management until
+- CCK PSDU decode is a build option (`DsssRx(cck=True)`, `WifiAp(rx_cck=True)`). Without it a phone that sends its
+  association at 5.5/11 Mbit/s CCK gets no ACK. The stations recorded so far use 1 Mbit/s for management until
   associated; the tripwire is the `cck` counter.
 - The AD9361 TX/RX latency constant K for the timed ACK is unmeasured (hardware loopback).
 - Analog mask margin and the DC/LO feedthrough at +18 MHz offset are unmeasured (capture the AP's own TX).

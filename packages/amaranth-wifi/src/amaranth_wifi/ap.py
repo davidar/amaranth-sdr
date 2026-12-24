@@ -634,7 +634,7 @@ class WifiAp(wiring.Component):
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, rx_opcode=None, rx_source=None,
                  opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, csi=False, csi_opcode=None,
                  csi_source=None, csi_en_reset=1, rx_rotator="cordic", rx_max_rate=54, beacon_pifs=False,
-                 rx_htsig=False):
+                 rx_htsig=False, rx_cck=False):
         # beacon_pifs: ApMac(beacon_pifs=True): beacons go after PIFS of idle medium without backoff (default off)
         self.beacon_pifs = beacon_pifs
         # rx_rotator / rx_max_rate: the OFDM receiver's resource trades (WifiApRx rotator / max_rate, APRX_NOTES
@@ -645,6 +645,10 @@ class WifiAp(wiring.Component):
         # rx_htsig (needs csi): WifiApRx(htsig=True): HT-SIG fields in the channel-state reports (default off)
         assert csi or not rx_htsig, "rx_htsig needs csi=True"
         self.rx_htsig = rx_htsig
+        # rx_cck: the DSSS receiver also decodes CCK PSDUs (5.5 and 11 Mbit/s; DsssRx(cck=True), DSSS_NOTES "CCK
+        # decode"): their bytes reach the word stream and the ACK responder like the Barker rates'. Off: CCK frames
+        # end header-only (EOF [20]) and the netlist is unchanged.
+        self.rx_cck = rx_cck
         # rx_opcode / rx_source: the OFDM receiver's (WifiApRx defaults when None); opcodes / source: ApMac's.
         # csi: the OFDM receiver's channel-state reports (WifiApRx(csi=True); csi_opcode / csi_source: its defaults
         # 0x40 / 53 when None), on the word stream after the receiver's and ApMac's words. Off: netlist unchanged.
@@ -679,7 +683,7 @@ class WifiAp(wiring.Component):
             rkw["htsig"] = True
         m.submodules.rx = rx = WifiApRx(ap_ports=True, **rkw)
         dsss_off = Signal()
-        m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx())
+        m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx(cck=True) if self.rx_cck else DsssRx())
         m.submodules.otx = otx = WifiTx(period=2)
         m.submodules.dtx = dtx = DsssTx(period=2)
         m.submodules.mac = mac = ApMac(self.d_ofdm, self.d_dsss, self.status_log2, opcodes=self.opcodes, source=self.source,

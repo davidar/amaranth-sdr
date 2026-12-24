@@ -12,7 +12,7 @@ timing); the transmitter is checked against the standard's Annex I.1 example fra
 |---|---|---|
 | `amaranth_wifi.aprx` | `WifiApRx` | streaming OFDM receiver, all eight legacy rates, address table, end-of-frame strobe for a SIFS ACK, CCA; with `csi=True` one channel-state record per frame (timing, CFO, SNR, L-SIG, 52 channel values, first PSDU bytes of FCS-checked frames) |
 | `amaranth_wifi.wifirx` | `WifiCsi` | deprecated (removed in 0.2.0): the separate OFDM CSI receiver whose records `WifiApRx(csi=True)` now sends |
-| `amaranth_wifi.dsssrx`, `dssstx` | `DsssRx`, `DsssTx` | DSSS 1 and 2 Mbit/s receive (header, PSDU, FCS, ACK request) and transmit (frames and 1 Mbit/s ACKs) |
+| `amaranth_wifi.dsssrx`, `dssstx` | `DsssRx`, `DsssTx` | DSSS 1 and 2 Mbit/s receive (header, PSDU, FCS, ACK request; CCK 5.5 and 11 Mbit/s with `cck=True`) and transmit (frames and 1 Mbit/s ACKs) |
 | `amaranth_wifi.wifitx` | `WifiTx` | OFDM modulator, 6-54 Mbit/s, x3 interpolation to 60 MS/s, fast ACK path, beacon TSF insertion |
 | `amaranth_wifi.ap` | `WifiAp`, `ApMac` | the receivers and transmitters above with an access point's real-time MAC; host-side command helpers and a word decoder |
 | `amaranth_wifi.model` | | float OFDM receive front end (`Receiver`, `channelise`) |
@@ -147,7 +147,8 @@ Air recordings are not shipped. A recording is a `.npy` int16 array of shape (n,
   this package.
 - Legacy rates only. HT frames are detected, not decoded (the deprecated CSI receiver reports HT-SIG and HE; the
   AP receiver's reports flag HT, and carry the HT-SIG fields with `htsig=True`; no HT-LTF CSI).
-  CCK (5.5 and 11 Mbit/s) payloads are not received; the DSSS receiver recognises their headers.
+  CCK (5.5 and 11 Mbit/s) payloads are received only with `DsssRx(cck=True)` / `WifiAp(rx_cck=True)`; without it the
+  DSSS receiver recognises their headers. CCK is not transmitted (the AP answers DSSS frames at 1 Mbit/s).
 - One frame at a time per receiver; a frame that starts inside another is lost.
 - Channel estimates are from the LTF only; decision-directed refinement exists in the float model, not in the
   gateware. CSI values are relative (no absolute gain).

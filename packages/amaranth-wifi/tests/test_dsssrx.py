@@ -1,6 +1,7 @@
 """DsssRx (Amaranth, pysim) against the bit-exact model dsss_fixed.DsssRxModel: identical event streams (kind,
 sample index, fields) and counters, at 1 and 2 Mbit/s, long and short preamble, CCK header-only, a bad CRC, and a
-frame not for us."""
+frame not for us; with cck=True also CCK PSDUs at 5.5 and 11 Mbit/s, and cck=False elaborating to the netlist of
+the receiver without the option."""
 import numpy as np
 import pytest
 from amaranth.sim import Simulator
@@ -12,8 +13,8 @@ from amaranth_wifi.dsssrx import DsssRx
 MAC = E.MAC
 
 
-def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1):
-    dut = DsssRx()
+def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1, cck=False):
+    dut = DsssRx(cck=cck)
     sim = Simulator(dut)
     sim.add_clock(1 / 120e6)
     ev = []
@@ -49,8 +50,8 @@ def run_rx(yr, yi, mac=MAC, gap=6, tail=400, blank_until=-1):
     return ev
 
 
-def model_events(yr, yi, mac=MAC, blank_until=-1):  # noqa: D103
-    rx = D.DsssRxModel(mac=mac)
+def model_events(yr, yi, mac=MAC, blank_until=-1, cck=False):  # noqa: D103
+    rx = D.DsssRxModel(mac=mac, cck=cck)
     if blank_until >= 0:
         rx.blank(blank_until)
     rx.feed(yr, yi)
@@ -136,3 +137,42 @@ def test_rx_bit_exact_carrier_lost():
     ends = [e for e in ref if e[0] == "end"]
     assert [e[6] for e in ends] == [1, 0] and ends[1][2] == 1
     assert ref[-1][1]["lost"] == 1
+
+
+def _ppdu_any(psdu, rate, short=False, ppm=0):
+    return D.tx_frame_any(psdu, rate, short, ppm=ppm)
+
+
+def test_cck_off_netlist_unchanged():
+    """DsssRx(cck=False) is DsssRx(): same RTLIL; cck=True adds the chip engine."""
+    from amaranth.back import rtlil
+    a = rtlil.convert(DsssRx(), name="dsssrx")
+    b = rtlil.convert(DsssRx(cck=False), name="dsssrx")
+    assert a == b
+    assert "ccorr0" not in a and "ccorr0" in rtlil.convert(DsssRx(cck=True), name="dsssrx")
+
+
+@pytest.mark.parametrize("rate,short", ((3, False), (2, True)))
+def test_rx_bit_exact_cck_psdu(rate, short):
+    """CCK frames decoded (FCS good, ACK to us) identically by the RTL and the model; a Barker frame after them
+    still decodes, and the header-only path stays as it was in a build without the option (rx_end cck=1 only
+    there)."""
+    rng = np.random.default_rng(11 + rate)
+    p1 = E.data_frame(8, rng)
+    p2 = E.data_frame(4, rng)
+    yr, yi = stream([(_ppdu_any(p1, rate, short, ppm=20), 600), (_ppdu(p2, 1), 900)], seed=12, snr=14)
+    ref, rx = _cmp(yr, yi, cck=True)
+    ends = [e for e in ref if e[0] == "end"]
+    assert len(ends) == 2 and all(e[2:6] == (1, 1, 1, 0) for e in ends)
+    assert sum(1 for e in ref if e[0] == "byte") == len(p1) + len(p2)
+
+
+def test_rx_bit_exact_cck_blank():
+    """A CCK frame whose samples fall under blank ends without bytes after the blank point, as in the model."""
+    rng = np.random.default_rng(21)
+    p = E.data_frame(8, rng)
+    x = _ppdu_any(p, 3)
+    yr, yi = stream([(x, 600), (_ppdu(E.data_frame(4, rng), 0), 900)], seed=22, snr=14)
+    blank_until = (1200 + 600) // 3 + (192 + 10) * 20      # the blank reaches into the CCK PSDU
+    ref, rx = _cmp(yr, yi, blank_until=blank_until, cck=True)
+    assert ref[-1][1]["fcs_ok"] == 1
