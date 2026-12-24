@@ -3,6 +3,7 @@
 Modules (import them directly):
 
     rx       ZigbeeRx: non-coherent O-QPSK receiver, 10 MS/s complex in, PSDU bytes + CRC/RSSI/energy out
+    fold     ZigbeeRxBank: ZigbeeRx folded onto a channeliser bank's bus, one pipelined receiver for every bin
     tx       ZigbeeTx: O-QPSK half-sine modulator, bytes in, 60 MS/s complex out
     mac      FrameParse, SrcMatch, MacTx: header parser, source-match table (frame pending), CSMA-CA + CCA + ACK wait
     model    numpy golden models: constants, frame building, waveform generator, bit-exact tx_golden and rx_model

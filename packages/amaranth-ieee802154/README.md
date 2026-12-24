@@ -10,6 +10,7 @@ gateware.
 |---|---|---|
 | [`spec/Fcs.md`](spec/Fcs.md) | | The frame check sequence as a specification to read and run (literate Cryptol); the gateware's CRC byte update is formally proved against it |
 | `amaranth_ieee802154.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
+| `amaranth_ieee802154.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
 | `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
 | `amaranth_ieee802154.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
 | | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
@@ -80,6 +81,25 @@ numpy 2.5 and scipy 1.18; the repository's CI runs the fast tests on Python 3.12
 | `carrier` | out | 1 | busy past the first confirmed preamble symbol (CCA carrier sense) |
 
 One 16x16 multiplier, no CFO correction. Sensitivity under "Headline results" below.
+
+#### `ZigbeeRxBank(m=12)`
+
+The receiver for every bin of a channel bank (`amaranth_dsp.channelbank.ChannelBank("zigbee")`: one bin per clock on
+a shared bus, each bin every m clocks, m >= 11). Per bin it is `ZigbeeRx` (same arithmetic, same decisions at the same
+sample indices; `tests/test_fold.py` compares it against N `ZigbeeRx` and against `rx_model`), with the state in RAM
+(`amaranth_dsp.fold`). Its symbol evaluator takes one of its 48 steps per visit, so every frame event is a constant
+530 clocks (4.42 us at 120 MHz) later than a `ZigbeeRx`'s on the same bus (`fold.LATENCY`, per kind of output).
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `i_in`, `q_in`, `stb_in`, `bin_in` | in | s16, s16, 1, bin | the bank's bus |
+| `hold` | in | m | per bin: held = that bin's receiver in reset |
+| `tag`, `sof`, `stb`, `length`, `rssi`, `data` | out | | SOF (with `length`, `rssi`) and bytes, one record per clock, for bin `tag` |
+| `eof_tag`, `eof`, `crc_ok`, `ack_req`, `seq` | out | | frame ends, one clock after the last byte, on their own lane |
+| `energy[b]`, `busy[b]`, `carrier[b]` | out | 8, 1, 1 per bin | registers, as `ZigbeeRx`'s |
+
+Payload fields are valid with their strobe only (an integrator that needs `ZigbeeRx`'s held outputs keeps them per
+slot). `amaranth_dsp.fold.TagDecoder` turns the two lanes back into per-slot strobes.
 
 #### `ZigbeeTx()`
 
@@ -154,11 +174,15 @@ receiver or signal generator.
 |---|---|---|---|---|
 | `ZigbeeRx` | Yosys 0.48 `synth_intel_alm -family cyclonev` | ~1,410 ALUT | 1,522 | 1 |
 | `ZigbeeTx` | same | ~300 ALUT | 137 | 0 |
+| `ZigbeeRxBank(12)` | Yosys 0.72 `synth_xilinx -family xc7 -flatten` (classic `abc`) | ~1,413 + 89 RAM32M | 2,404 | 4 (+ 2 RAMB18) |
+| `ZigbeeRx`, for comparison | same | ~1,075 | 1,537 | 1 |
 | `FrameParse` | Yosys 0.72 `synth_xilinx -family xc7` | ~71 | 116 | 0 |
 | `SrcMatch` | same | ~630 | 679 | 0 |
 | `MacTx` | same | ~175 | 110 | 0 |
 
-These are Yosys estimates, not vendor reports. The receiver closed timing at 125 MHz in Quartus (Cyclone V) and,
+One `ZigbeeRxBank` stands in for 11 `ZigbeeRx` behind a 12-bin bank (~11.8k LUT, ~16.9k FF, 11 DSP). These are
+Yosys estimates, not vendor reports; Yosys 0.72's default `abc9` mapping fails an internal assertion on
+`ZigbeeRxBank`, hence classic `abc` for both rows. The receiver closed timing at 125 MHz in Quartus (Cyclone V) and,
 11 at a time, at 120 MHz in Vivado on an xc7k325t, inside a complete design.
 
 ## Design notes

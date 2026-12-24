@@ -5,6 +5,9 @@
 First release, split out of a private SDR project.
 
 - `ZigbeeRx`: non-coherent 2.4 GHz O-QPSK receiver at 10 MS/s with CRC, RSSI, energy and carrier-sense outputs.
+- `ZigbeeRxBank` (`fold`): ZigbeeRx folded onto a channel bank's time-multiplexed bus (`amaranth_dsp.fold`): one
+  pipelined receiver with per-bin state in RAM serves every bin, decision for decision equal to one ZigbeeRx per bin,
+  every event a constant 530 clocks (4.42 us at 120 MHz) later.
 - `ZigbeeTx`: half-sine O-QPSK modulator at 60 MS/s with optional FCS generation.
 - `FrameParse`, `SrcMatch`, `MacTx`: MAC header parser, source match table for Frame Pending, CSMA-CA with CCA
   and the ACK wait.

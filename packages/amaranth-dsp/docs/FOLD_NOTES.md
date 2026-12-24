@@ -62,5 +62,9 @@ clock f*m + b), the references listening to `sel[b]` and the fold to the bus, wa
 and the time offset per kind is constant (or exactly as given). Frames can come from `channelbank_model` or be built
 per bin directly, since the fold only sees the bus.
 
+`amaranth_ieee802154.fold.ZigbeeRxBank` is the second user, and shows the other way to align the outputs: its
+symbol evaluator is folded one step per visit, so it decides 48 samples after a symbol end where the one-channel
+receiver needs 48 clocks; every event is late by one constant, which its test states per kind of event (`LATENCY`).
+
 `tests/test_fold.py` shows the whole pattern on a toy receiver (an accumulator that reports when its top bits change)
 for m = 3 and m = 12.
