@@ -84,7 +84,7 @@ numpy 2.5 and scipy 1.18; the repository's CI runs the fast tests on Python 3.12
 
 One 16x16 multiplier, no CFO correction. Sensitivity under "Headline results" below.
 
-#### `ZigbeeRxBank(m=12)`
+#### `ZigbeeRxBank(m=12, early_carrier=False)`
 
 The receiver for every bin of a channel bank (`amaranth_dsp.channelbank.ChannelBank("zigbee")`: one bin per clock on
 a shared bus, each bin every m clocks, m >= 11). Per bin it is `ZigbeeRx` (same arithmetic, same decisions at the same
@@ -109,6 +109,14 @@ verdict, ACK request and sequence number, aborts and resume, busy and carrier) f
 on the bin's visits; the symbol evaluator follows `evaluate`, one candidate per visit, and so decides what `decide`
 decides; and on the netlist, every per-bin memory's read comes after the bin's previous write. The sync search
 (the first hit, the window's peak and the target it sets) is covered by the bench only.
+
+`early_carrier=True` takes the fold's latency off `carrier`'s rise, for carrier-sense CCA (an 8-symbol CCA would
+otherwise see a preamble 4.42 us later than with `ZigbeeRx`). The search correlator matches symbol 0 at every sample
+without that delay, and its counts at the three samples around the first preamble symbol end are the three offsets
+the evaluator tries for symbol 0; when one passes the keep-lock threshold, `carrier` rises at once (0.4-0.6 us
+before a `ZigbeeRx`'s, `fold.EARLY_CARRIER_LEAD`), and the symbol decision 48 visits later keeps it (zero confirmed)
+or drops it with `busy` (abort). It does not check that symbol 0 beats the other 15 symbols, so on a noise
+acquisition where another symbol would have won, `carrier` is up for those 48 visits. Every other output is unchanged.
 
 #### `ZigbeeTx()`
 

@@ -74,6 +74,8 @@ CTL = data.StructLayout({
     "state": 3, "armed": 1, "resume": 16, "inwin": 1, "best_h": 6, "bestn": 16, "wcnt": 2, "target": 16,
     "zeros": 4, "nib": 4, "cnt": 7, "length": 7, "crc": 16, "ar": 1, "seq": 8, "cand": 8, "rssi_hold": 8,
 })
+# early_carrier: one more bit per bin, "symbol 0 passed the keep-lock threshold at this symbol end" (see ZigbeeRxBank)
+CTL_EARLY = data.StructLayout(dict(CTL.members, early=1))
 
 def _expand(p32):
     return Cat(*[p32[p // M.SPS] for p in range(L)])
@@ -96,13 +98,26 @@ class ZigbeeRxBank(wiring.Component):
       main lane   tag, sof (with length, rssi), stb (with data)
       eof lane    eof_tag, eof (with crc_ok, ack_req, seq)
     Per-bin outputs (registers, what CCA and energy detection read): energy[b], busy[b], carrier[b].
+
+    early_carrier (default False): `carrier` rises without the fold's latency, for carrier-sense CCA: 0.4 to 0.6 us
+    BEFORE a ZigbeeRx's on the same bus (EARLY_CARRIER_LEAD), where it would otherwise be 4.42 us after it. A ZigbeeRx raises carrier at its first preamble decision: the best of the 48 (symbol, offset)
+    matches is symbol 0 and passes the keep-lock threshold (T_SYM). The fold reaches that decision 48 visits after the
+    symbol end. But the search correlator computes the symbol-0 match of every sample without that delay, and the
+    three samples target - 1, target, target + 1 are exactly the three offsets the evaluator tries for symbol 0. With
+    early_carrier the frame machine notes, while in the preamble before its first zero, whether one of those three
+    search counts passes T_SYM, and `carrier` follows that note at once. The symbol decision 48 visits later then
+    confirms it (zeros = 1: carrier stays) or aborts (busy and carrier fall). Only the carrier rise moves (by about
+    -LATENCY["carrier_up"]); busy, frames and every other output are unchanged. The difference from ZigbeeRx's carrier:
+    the note does not check that symbol 0 is the BEST of the 16 symbols, so where another symbol would have won (noise
+    acquisitions only: the 16 patterns are far apart) the bank shows carrier for the 48 visits until the decision.
     """
 
-    def __init__(self, m=12, delay=DELAY):
+    def __init__(self, m=12, delay=DELAY, early_carrier=False):
         assert m >= 11, "the per-bin state is read and written up to 10 clocks apart: a bin may come back after 11"
         assert EVAL_STEPS + 1 - M.RESUME < delay < L - M.WIN - 2, delay
         self.m = m
         self.delay = delay
+        self.early_carrier = early_carrier
         super().__init__({
             "i_in": In(signed(16)), "q_in": In(signed(16)), "stb_in": In(1), "bin_in": In(range(m)),
             "hold": In(m),
@@ -115,6 +130,8 @@ class ZigbeeRxBank(wiring.Component):
         m = Module()
         MB = self.m
         D = self.delay
+        EC = self.early_carrier
+        CL = CTL_EARLY if EC else CTL
         bb = max(1, (MB - 1).bit_length())
         NST = 18
         v = [Signal(name="v0")]; b = [Signal(range(MB), name="b0")]; h = [Signal(name="h0")]
@@ -250,12 +267,12 @@ class ZigbeeRxBank(wiring.Component):
         bsym14 = _delay(m, bsym13, 1, "bsym14"); bo14 = _delay(m, bo13, 1, "bo14")
 
         # ---------------------------------------------------------------- 9. frame machine (clocks 13-15)
-        m.submodules.ctl = ct = BinState(CTL, MB, init={"armed": 1}, name="ctl")
+        m.submodules.ctl = ct = BinState(CL, MB, init={"armed": 1}, name="ctl")
         check_schedule(13, 15, MB)
         m.d.comb += ct.rd_bin.eq(b[13])
         C = ct.rd                                            # during clock 14
         # clock 14: comparisons, sums and the CRC step, registered with the state
-        cur = Signal(CTL)
+        cur = Signal(CL)
         r_res = Signal(); hit = Signal(); better = Signal(); eqt = Signal(); weak = Signal()
         tsum = Signal(16); acq_nd = Signal(16); acq_bn = Signal(16); rsm = Signal(16)
         byte = Signal(8); crcn = Signal(16); lenhit = Signal(); ln = Signal(7)
@@ -270,19 +287,24 @@ class ZigbeeRxBank(wiring.Component):
             dcnt15.eq(dc14), nd15.eq(nd14), bsym15.eq(bsym14),
         ]
         dec15 = _delay(m, dec14, 1, "dec15")
+        if EC:      # early_carrier: the undelayed symbol-0 match of this sample, at one of the three offsets of target
+            sh14 = _delay(m, sh12, 2, "sh14")
+            ehit = Signal()
+            m.d.sync += ehit.eq(((cnt[14] - C.target + 1)[0:16] < 3) & (sh14 <= M.NBITS - M.T_SYM))
 
         # clock 15: one ZigbeeRx sample for bin b[15]
-        nxt = Signal(CTL)
+        nxt = Signal(CL)
         m.d.comb += nxt.eq(cur)
         o_sof = Signal(); o_stb = Signal(); o_eof = Signal(); o_ok = Signal(); o_ar = Signal(); o_seq = Signal(8)
         with m.If(eqt):
             m.d.comb += nxt.cand.eq(le[15])
 
         def abort():
-            return [nxt.state.eq(SEARCH), nxt.armed.eq(0), nxt.resume.eq(rsm), nxt.inwin.eq(0)]
+            return [nxt.state.eq(SEARCH), nxt.armed.eq(0), nxt.resume.eq(rsm), nxt.inwin.eq(0)] + (
+                [nxt.early.eq(0)] if EC else [])
 
         with m.If(h[15]):
-            m.d.comb += nxt.eq(CTL.const({"armed": 1}))
+            m.d.comb += nxt.eq(CL.const({"armed": 1}))
         with m.Elif(cur.state == SEARCH):
             with m.If(dok[15] & (cur.armed | r_res)):
                 m.d.comb += nxt.armed.eq(1)
@@ -295,7 +317,7 @@ class ZigbeeRxBank(wiring.Component):
                     m.d.comb += nxt.wcnt.eq(cur.wcnt + 1)
                     with m.If(cur.wcnt == M.WIN - 1):
                         m.d.comb += [nxt.inwin.eq(0), nxt.state.eq(PRE), nxt.zeros.eq(0),
-                                     nxt.target.eq(Mux(better, acq_nd, acq_bn))]
+                                     nxt.target.eq(Mux(better, acq_nd, acq_bn))] + ([nxt.early.eq(0)] if EC else [])
         with m.Elif(dec15):
             m.d.comb += nxt.target.eq(tsum)
             with m.Switch(cur.state):
@@ -334,13 +356,18 @@ class ZigbeeRxBank(wiring.Component):
                         m.d.comb += nxt.seq.eq(byte)
                     with m.If(lenhit):
                         m.d.comb += [o_eof.eq(1)] + abort()
+        if EC:
+            with m.If(~h[15] & ~dec15 & ehit & (cur.state == PRE) & (cur.zeros == 0)):
+                m.d.comb += nxt.early.eq(1)
         m.d.comb += [o_ok.eq((nxt.crc == 0) & (nxt.length >= M.MIN_LEN_CRC)), o_ar.eq(nxt.ar), o_seq.eq(nxt.seq)]
         m.d.comb += [ct.wr_bin.eq(b[15]), ct.wr_en.eq(v[15]), ct.wr.eq(nxt)]
         live = v[15]
         nbusy = nxt.state != SEARCH
         with m.If(live):
             m.d.sync += [self.busy.bit_select(b[15], 1).eq(nbusy),
-                         self.carrier.bit_select(b[15], 1).eq(nbusy & ((nxt.state != PRE) | (nxt.zeros != 0)))]
+                         self.carrier.bit_select(b[15], 1).eq(nbusy & (
+                             ((nxt.state != PRE) | (nxt.zeros != 0) | nxt.early) if EC else
+                             ((nxt.state != PRE) | (nxt.zeros != 0))))]
 
         # ---------------------------------------------------------------- 10. next symbol end (clock 16), outputs
         st16 = Signal(3); tgt16 = Signal(16)
@@ -363,3 +390,9 @@ class ZigbeeRxBank(wiring.Component):
 # DELAY whole samples late, a fall from a symbol decision); energy is 2 clocks EARLIER (a shorter pipeline).
 LATENCY = {"sof": 530, "stb": 530, "eof": 530, "busy_up": 531, "busy_down": 530, "carrier_up": 530,
            "carrier_down": 530, "energy": -2}
+# early_carrier: a ZigbeeRx raises carrier after its 48 serial evaluator clocks, which start one sample after the symbol
+# end; the bank raises it from the search count of the first of the three offset samples that passes (target - 1,
+# target or target + 1), 15 clocks after that sample. So the bank's carrier rise comes EARLIER than a ZigbeeRx's: 70
+# clocks when the target - 1 sample passes (every frame measured: tests/test_fold.py test_early_carrier_rises_with_zigbeerx
+# and the recorded-air bench), 58 / 46 when only target / target + 1 does (one sample = 12 clocks less each).
+EARLY_CARRIER_LEAD = (46, 70)

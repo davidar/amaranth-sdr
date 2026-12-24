@@ -139,6 +139,11 @@ NB > macMaxCSMABackoffs, report a channel access failure; otherwise back off aga
   reached a confirmed zero and none reached the SFD. A real frame raises `carrier` about 2 symbols into its
   8-symbol preamble (`test_rx_carrier_ignores_false_acquisitions_but_covers_a_frame`). Energy detection sums 16
   samples of `energy`, one per half symbol, and compares the mean (sum >> 4) with `cca_thresh`.
+- Behind a folded receiver bank (`fold.ZigbeeRxBank`), `carrier` rises 4.42 µs later than a `ZigbeeRx`'s (its
+  symbol decisions take 48 visits). `ZigbeeRxBank(early_carrier=True)` raises it from the undelayed search count at the
+  first preamble symbol end instead, 0.4-0.6 µs before a `ZigbeeRx`'s; `energy` is not delayed in either case.
+  Measured on the bank bus (first chip -> output, `tests/test_fold.py` bench, 5 frames at -9 to -27 dBFS): ZigbeeRx
+  `busy` 17.3 µs, `carrier` 33.75 µs; bank `carrier` 38.17 µs, with `early_carrier` 33.17 µs.
 - At channel clear, MacTx holds `tx_req` until the top level answers with `tx_start`.
 
 ### ACK wait

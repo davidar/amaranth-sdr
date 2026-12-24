@@ -7,7 +7,8 @@ First release, split out of a private SDR project.
 - `ZigbeeRx`: non-coherent 2.4 GHz O-QPSK receiver at 10 MS/s with CRC, RSSI, energy and carrier-sense outputs.
 - `ZigbeeRxBank` (`fold`): ZigbeeRx folded onto a channel bank's time-multiplexed bus (`amaranth_dsp.fold`): one
   pipelined receiver with per-bin state in RAM serves every bin, decision for decision equal to one ZigbeeRx per bin,
-  every event a constant 530 clocks (4.42 us at 120 MHz) later.
+  every event a constant 530 clocks (4.42 us at 120 MHz) later; `early_carrier=True` raises `carrier` (CCA carrier
+  sense) from the undelayed search count instead, 0.4-0.6 us before a ZigbeeRx's.
 - `ZigbeeTx`: half-sine O-QPSK modulator at 60 MS/s with optional FCS generation.
 - `FrameParseBank`: FrameParse for every slot of a folded receiver bank on its tagged event stream, per-slot state in
   LUT RAM (`amaranth_dsp.fold.SlotState`), fields read through combinational ports by slot number; per slot and per

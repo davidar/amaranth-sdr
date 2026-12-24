@@ -17,7 +17,7 @@ from amaranth import *
 
 from amaranth_ieee802154 import model as M
 from amaranth_ieee802154.rx import ZigbeeRx
-from amaranth_ieee802154.fold import ZigbeeRxBank, LATENCY
+from amaranth_ieee802154.fold import ZigbeeRxBank, LATENCY, EARLY_CARRIER_LEAD
 from amaranth_dsp.foldsim import BankBus, run_bank, compare_events
 
 MB = 12
@@ -26,10 +26,10 @@ EVENTS = ("sof", "stb", "eof")
 MODEL_LATENCY = {"sof": 606, "stb": 606, "eof": 607}
 
 
-def bench(streams, refs=None, hold=None, tail=60, levels=False):
+def bench(streams, refs=None, hold=None, tail=60, levels=False, fold_kw=None):
     """streams: {bin: (i, q)} int arrays (bins without a stream carry zeros). refs: bins that get a ZigbeeRx
     (default: every bin with a stream; None of them when refs=()). hold: optional {bin: (first_frame, last_frame)}
-    held on the bank. levels: also record busy / carrier edges and energy changes.
+    held on the bank. levels: also record busy / carrier edges and energy changes. fold_kw: ZigbeeRxBank options.
     Returns (ref events, bank events) per bin, indices in clocks."""
     refs = sorted(streams) if refs is None else list(refs)
     n = max(len(i) for i, _ in streams.values())
@@ -38,7 +38,7 @@ def bench(streams, refs=None, hold=None, tail=60, levels=False):
         frames[:len(i), b] = np.asarray(i) + 1j * np.asarray(q)
     bus = BankBus(MB)
     top = Module()
-    fold = ZigbeeRxBank(MB)
+    fold = ZigbeeRxBank(MB, **(fold_kw or {}))
     top.submodules.fold = fold
     rx = {}
     for b in refs:
@@ -259,3 +259,58 @@ def test_random_traffic_on_every_bin():
     nev = sum(len(v) for v in ref.values())
     print(f"{nev} events, {good} good frames on {len(ref)} bins")
     assert good >= 10, good
+
+
+def _edges(ev, kind):
+    """(clock, up) edges of level `kind` from a bench event list."""
+    return [(c, v) for c, k, v in ev if k == kind]
+
+
+@pytest.mark.parametrize("early", [False, True])
+def test_early_carrier_rises_with_zigbeerx(early):
+    """Carrier-sense CCA reads `carrier`. On the plain bank it rises LATENCY["carrier_up"] (4.42 us) after a
+    ZigbeeRx's; with early_carrier it rises EARLY_CARRIER_LEAD clocks BEFORE it, at every frame. Everything else
+    (frame events, busy, energy, carrier's fall) is unchanged, and a carrier the bank raises where ZigbeeRx does not
+    (the note does not check that symbol 0 is the best of 16) lasts at most the 48 visits to the symbol decision and
+    only while busy. One bin with two frames, one bin of noise that acquires and aborts."""
+    rng = np.random.default_rng(11)
+    n = 7000
+    psdus = [M.make_psdu(rng, 5, ack_req=1, seq=0x21), M.make_psdu(rng, 6, seq=0x22)]
+    streams = {7: frame_stream(rng, psdus, n=n, dbfs=-14, ecn0=12, lead=300, gap=(400, 401)),
+               11: noise_with_acquisitions(rng, n)}
+    ref, fold = bench(streams, levels=True, fold_kw={"early_carrier": True} if early else None)
+    # everything but carrier exactly as the plain bank (LATENCY)
+    r = split(ref); f = split({b: fold[b] for b in ref})
+    for key in r:
+        f.setdefault(key, [])
+    keep = [k for k in r if k[1] != "carrier"]
+    compare_events({k: r[k] for k in keep}, {k: f[k] for k in keep}, offsets=LATENCY)
+    period = MB * 48 + 60                                    # the 48 visits to the decision, plus the pipeline
+    leads = []
+    for b in ref:
+        rc, fc = _edges(ref[b], "carrier"), _edges(fold[b], "carrier")
+        rdown = [c for c, v in rc if not v]
+        fdown = [c for c, v in fc if not v]
+        # the fall: exactly LATENCY later, one for one where ZigbeeRx had a carrier
+        for c in rdown:
+            assert c + LATENCY["carrier_down"] in fdown, (b, c, fdown)
+        fbusy = _edges(fold[b], "busy")
+        for c, v in fc:
+            if not v:
+                continue
+            match = [rcl for rcl, rv in rc if rv and abs(c - rcl) <= LATENCY["carrier_up"] + 100]
+            if match:
+                leads.append(match[0] - c)
+            else:                                            # a bank-only carrier: short, and only while busy
+                assert early, (b, c)
+                end = min(d for d in fdown if d > c)
+                assert end - c <= period, (b, c, end)
+                last_busy = [bv for bc, bv in fbusy if bc <= c]
+                assert last_busy and last_busy[-1], (b, c)
+    sofs = sum(1 for b in ref for e in ref[b] if e[1] == "sof")
+    assert sofs == 2 and len(leads) >= 2, (sofs, leads)
+    if early:
+        assert all(EARLY_CARRIER_LEAD[0] <= x <= EARLY_CARRIER_LEAD[1] for x in leads), leads
+    else:
+        assert leads == [-LATENCY["carrier_up"]] * len(leads), leads
+    print("carrier lead over ZigbeeRx (clocks):", leads)
