@@ -49,6 +49,10 @@ First release, split out of a private SDR project.
   accumulator into a cosine table; per-symbol carrier (phase hold) flag; optional run-time symbol rate (a table of
   ROM walk / hold pairs) and deviation scale, latched per frame; pull interface (`start`, `take`, `last`);
   `gfsk_model` bit-exact, `gfsk_float` reference. The symbol engine of amaranth-ble's `BleTx`, made generic.
+- `PpsTime`: UTC seconds + sample ticks labelling every sample (VITA 49 TSI/TSF style) beside a free-running sample
+  counter: arm at the next PPS edge, the measured samples per second, PPS presence, glitch rejection outside
+  ±P/2^win_log2, flywheel holdover and the reacquisition phase error; `StampAnchor` for mapping a downstream block's
+  short stamp counter to the sample counter; `PpsModel` event model and `label_from`; 15 tests.
 - numpy models for every block, bit-exact with the gateware.
 - `spec/Premix.md`: shifting a signal in frequency (the oscillator table and the complex multiply) as a literate
   Cryptol specification; `Premix` is formally proved against it, arithmetic included.

@@ -9,8 +9,9 @@ packages live here, each installable on its own:
   whole-MHz pre-mixer, a 2x oversampled polyphase filter bank and a prime-factor streaming FFT (one sample per
   clock, any size made of 2, 3, 4 and 5). With the LO at 2429 MHz it puts all eleven IEEE 802.15.4 channels 11-21
   and 29 Bluetooth LE channels on bin centres of two banks (12 x 5 MHz, 30 x 2 MHz) at about a fifth of the
-  multipliers of one down-converter per channel. Also per-bin power and ADC-clip reports, a log encoder, and on the
-  transmit side an interpolator and a 2-FSK / GFSK modulator with run-time symbol rate and deviation.
+  multipliers of one down-converter per channel. Also per-bin power and ADC-clip reports, a log encoder, a GPS
+  PPS-disciplined UTC label for every sample, and on the transmit side an interpolator and a 2-FSK / GFSK modulator
+  with run-time symbol rate and deviation.
 - **[amaranth-ieee802154](packages/amaranth-ieee802154)**: the IEEE 802.15.4 2.4 GHz O-QPSK PHY used by Thread
   and Zigbee. A non-coherent receiver with one multiplier (under 1 % PER at about 5 dB Ec/N0 with ±200 kHz offset,
   on the bit-exact model), a half-sine modulator, and the lower-MAC pieces an OpenThread radio co-processor needs
@@ -65,7 +66,7 @@ Verilog export, not for the tests), numpy and scipy.
 ## Test
 
 ```sh
-(cd packages/amaranth-dsp && python -m pytest -q)                        # 113 tests, about 70 s
+(cd packages/amaranth-dsp && python -m pytest -q)                        # 135 tests, about 90 s
 (cd packages/amaranth-ieee802154 && python -m pytest -q -m "not slow")   # 33 tests, under a minute
 (cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 78 tests, about 1 minute

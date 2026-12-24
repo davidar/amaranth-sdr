@@ -24,6 +24,7 @@ bit for bit.
 | `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
 | `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
 | `amaranth_dsp.gfsk` | `GfskMod` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation |
+| `amaranth_dsp.ppstime` | `PpsTime`, `StampAnchor` | UTC seconds + sample ticks for every sample, disciplined by a GPS PPS (arm at the next edge, measured samples per second, flywheel in holdover), beside a sample counter that is never stepped; `PpsModel` event model |
 
 Provenance: extracted from a private SDR station project, where these blocks fed 40 receivers at once on an
 AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact against the numpy models; received live
@@ -34,7 +35,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 118 tests, about 2 minutes
+python -m pytest -q                    # 135 tests, about 90 s
 ```
 
 ```python
@@ -225,6 +226,23 @@ CRC and whitening in front of a `GfskMod`). `gfsk_model` (or `GfskMod.model`) is
 pulse in floating point. Yosys 0.72 `synth_xilinx -family xc7`, flattened: about 310 LUT / 77 FF / 1 RAMB18 at the
 defaults, about 210 LUT / 91 FF / 1 RAMB18 / 1 DSP48 with four rates and an 8-bit `dev` (estimates).
 
+### `PpsTime(nominal, sync_stages=2, win_log2=12)` and `StampAnchor()`
+
+Time-of-day for a sample stream. The 64-bit sample counter (`time`, + 1 per sample) stays free-running; `PpsTime`
+keeps a second counter beside it in VITA 49 terms: `utc_sec` (integer seconds, UTC once set) and `utc_ticks`
+(samples since that second began), a combinational label for this clock's sample (`stb`). Write the seconds of
+the next PPS edge (`arm` + `arm_sec`, as UHD's set_time_next_pps) and that edge becomes tick 0 of that second.
+While the PPS is present each second is exactly the sample count between two edges, so `period` / `nominal` - 1
+is the sample clock's frequency error against GPS to one sample per second. Edges outside ±P/2^`win_log2` of the
+expected time are counted as `glitches` and ignored; with no edge the flywheel keeps counting seconds of the last
+measured length (`holdover`, `fly`), and the first edge back records its phase error in `reacq`. `edge_time` /
+`edge_sec` (the last accepted edge) and `period` are all a host needs to label any later sample (`label_from`).
+`PpsModel` is the same rules as an event model; the tests hold the gateware to it clock by clock.
+
+`StampAnchor` takes the sample counter at the first sample a downstream block counts after its reset, which turns
+that block's own short stamp counter (a 24-bit frame time, say) back into the sample counter and so into UTC.
+Yosys 0.72 (`synth_xilinx -family xc7`, estimate): `PpsTime` about 350 LUT, 320 FF, 81 CARRY4.
+
 ## Headline results
 
 ### The frequency plan
@@ -295,7 +313,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 118 tests, about 2 minutes
+python -m pytest -q        # from this directory, no install needed: 135 tests, about 90 s
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or
@@ -309,6 +327,9 @@ formal harness in this package.
 - Has run on hardware inside a complete receiver design: on an AD9361-based board it received live 802.15.4
   (Thread) and BLE traffic through both front ends. Nothing has been measured against a reference receiver.
 - Fixed at 60 MS/s with whole-MHz channel offsets, as above.
+- `PpsTime` and `StampAnchor` have run only in simulation (Amaranth's simulator against `PpsModel`, and a
+  full-scale Verilator run at 60 MS/s with a sub-ppm offset in the project they came from); not yet on hardware. One sample
+  per clock at most (`stb`); the PPS edge is taken to the clock, so its resolution is one sample.
 - No back-pressure anywhere. The PFB assumes a regular strobe: a missed input strobe cuts a frame short and
   garbles one sample of every bin, silently. The FFT has no error flag.
 - Band power codes are relative (log digital power). Converting to dBm needs a calibration of the whole
