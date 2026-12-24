@@ -1,0 +1,36 @@
+# Installed from the amaranth-sdr git repository with `pip install -e .` (not published to a package index).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaranth-crypto"
+version = "0.1.0"
+description = "Amaranth HDL ring-oscillator TRNG with NIST SP 800-90B health tests and measurement tooling"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David A Roberts" }]
+requires-python = ">=3.11"
+dependencies = [
+    "amaranth[builtin-yosys]>=0.5,<0.6",     # builtin-yosys: Verilog/RTLIL export without a system Yosys
+    "numpy",
+]
+keywords = ["amaranth", "hdl", "fpga", "trng", "rng", "ring-oscillator", "entropy", "sp800-90b", "xilinx"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: Security :: Cryptography",
+    "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# "src" lets `python -m pytest` run from a checkout without installing the package.
+pythonpath = ["src"]
+testpaths = ["tests"]

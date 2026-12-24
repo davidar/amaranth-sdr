@@ -44,6 +44,11 @@ packages live here, each installable on its own:
 - **[amaranth-etherbone](packages/amaranth-etherbone)**: Etherbone for gateware control planes: the protocol codec
   with builders for what libetherbone, LiteX and wishbone-tool send, a reference slave, and SDB tables for the stock
   tools' bus walk. Pure Python in this release; independent of the other packages.
+- **[amaranth-crypto](packages/amaranth-crypto)**: a ring-oscillator true random number generator (free-running
+  rings sampled and XORed, decimation, restart discard, von Neumann output) with the NIST SP 800-90B continuous health
+  tests, a bias meter and a per-ring frequency counter; Xilinx LUT rings or a simulation model behind one builder
+  function. Also the SP 800-90B helpers used to measure it (cutoffs, estimators, restart check, input files for
+  NIST's assessment tools), and a Kintex-7 measurement in its docs. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -62,7 +67,7 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
 pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-ble[test]" \
             -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" \
-            -e "packages/amaranth-etherbone[test]"
+            -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-crypto[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -80,6 +85,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
+(cd packages/amaranth-crypto && python -m pytest -q)                     # 19 tests, about 15 s
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```
 
