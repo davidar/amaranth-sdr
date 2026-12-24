@@ -18,6 +18,9 @@ First release, split out of a private SDR project.
   beacon TSF insertion.
 - `WifiAp`: the receivers and transmitters with a small real-time MAC (SIFS ACKs, CSMA/CA, two-frame TX buffer,
   TSF, ACK wait).
+- `ApMac(beacon_pifs=True)` / `WifiAp(beacon_pifs=True)`: a beacon (TSF insertion, start time, no ACK) contends
+  with PIFS (DIFS - one slot) and no backoff from its TBTT and after each busy period (IEEE Std 802.11-2024
+  10.3.2.3.4); every other frame keeps DIFS and backoff. Off by default.
 - numpy models: a float OFDM receive front end, bit-exact fixed-point models of every gateware block, a
   transmitter with management-frame builders checked against the IEEE Std 802.11-2024 Annex I.1 example, an
   all-rate demodulator, a blind DSSS beacon reader; Verilator harnesses for the two OFDM receivers; air-recording

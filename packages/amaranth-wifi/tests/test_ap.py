@@ -201,6 +201,48 @@ def test_csma_defers_while_busy_and_backoff_bounds():
     assert A.DIFS_DEFAULT * 120 <= k <= (A.DIFS_DEFAULT + 15 * A.SLOT_DEFAULT) * 120 + 400
 
 
+@pytest.mark.parametrize("pifs", [False, True])
+def test_beacon_pifs_after_tbtt(pifs):
+    """ApMac(beacon_pifs=True): a beacon (TSF insertion + start time, no ACK) asks for the medium PIFS (DIFS - slot)
+    after its TBTT on an idle medium, and PIFS after a busy medium ends, with no backoff; a probe response (TSF, no
+    start time) keeps DIFS + backoff. Off: the beacon waits DIFS + backoff like any frame."""
+    T = 200                                     # TBTT, TSF us (the TSF counts from 0 with the bench)
+    pifs_us = A.DIFS_DEFAULT - A.SLOT_DEFAULT
+    bcn = b"\x80\x00" + bytes(34)
+
+    async def f(b, ctx, dut):
+        out = {}
+        # CW 15 (the reset): off, the beacon waits DIFS + 0..15 slots; on, PIFS = DIFS - 1 slot and nothing more
+        await b.cmds(A.cmds_frame(bcn, rate=6, tsf=True, timed=T, tag=1))
+        await b.wait(dut.frm_req, limit=(T + 200) * 120)
+        out["idle"] = b.clk
+        ctx.set(dut.frm_deny, 1); await b.tick(); ctx.set(dut.frm_deny, 0)    # back to DEFER (counted a deferral)
+        await b.tick(3000, o_cca=1)             # 25 us busy, then the medium frees
+        out["busy_end"] = b.clk
+        await b.wait(dut.frm_req, limit=200 * 120, o_cca=0)
+        out["after_busy"] = b.clk
+        return out
+    out, b = run(f, beacon_pifs=True) if pifs else run(f)
+    k_tbtt = T * 120                            # 120 clocks per TSF us
+    if pifs:
+        assert pifs_us * 120 <= out["idle"] - k_tbtt <= pifs_us * 120 + 300
+        assert pifs_us * 120 <= out["after_busy"] - out["busy_end"] <= pifs_us * 120 + 300
+    else:
+        assert out["idle"] - k_tbtt >= A.DIFS_DEFAULT * 120                            # DIFS (+ backoff)
+        assert out["after_busy"] - out["busy_end"] >= A.DIFS_DEFAULT * 120
+
+
+def test_beacon_pifs_leaves_other_frames_on_difs_and_backoff():
+    async def f(b, ctx, dut):
+        # a probe response (TSF insertion, no start time): DIFS as before
+        await b.cmds(A.cmds_frame(b"\x50\x00" + bytes(34), rate=6, tsf=True, tag=2))
+        k1 = await b.wait(dut.frm_req, limit=200 * 120)
+        ctx.set(dut.frm_deny, 1); await b.tick(); ctx.set(dut.frm_deny, 0)
+        return k1
+    k, _ = run(f, beacon_pifs=True)
+    assert k >= A.DIFS_DEFAULT * 120
+
+
 def test_deferral_limit_gives_cca_fail():
     async def f(b, ctx, dut):
         await b.cmds([A.cmd_ap(11, 1)] + A.cmds_frame(bytes(24), rate=6, tag=7))

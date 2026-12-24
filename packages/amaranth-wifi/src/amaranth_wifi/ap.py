@@ -131,9 +131,14 @@ class ApMac(wiring.Component):
     Pure control: the receivers' events in, the transmitters' arm ports out. Testable alone (test_ap.py)."""
 
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, dfifo_depth=512,
-                 opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP):
+                 opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, beacon_pifs=False):
         # opcodes: the command words' [31:24] for the registers, TX data and TX header; source: the 6-bit tag in
         # [31:26] of the words this block emits.
+        # beacon_pifs: a beacon (a frame with TSF insertion AND a start time, and no ACK wanted) waits PIFS = DIFS
+        # - one slot (= SIFS + slot) of idle medium and no random backoff (IEEE Std 802.11-2024 10.3.2.3.4 lists a
+        # Beacon frame among the PIFS users). Frames go in commit order as before: a frame committed ahead of the
+        # beacon still goes first. Off: netlist unchanged (DIFS + backoff for every frame).
+        self.beacon_pifs = beacon_pifs
         self.d_ofdm, self.d_dsss, self.status_log2, self.dfifo_depth = d_ofdm, d_dsss, status_log2, dfifo_depth
         self.opcodes, self.source = tuple(opcodes), source
         super().__init__({
@@ -367,6 +372,12 @@ class ApMac(wiring.Component):
         m.d.sync += [difs_s.eq((difs << 6) - (difs << 2)), slot_s.eq((slot_us << 6) - (slot_us << 2))]
         def_k = Signal(16); tsf_start = Signal(32); ackw_t = Signal(12)
         is_dsss = f_rate[3]
+        if self.beacon_pifs:                # PIFS = SIFS + slot = DIFS - slot (DIFS = SIFS + 2 slots), no backoff
+            is_bcn = Signal(); pifs_s = Signal(14); ifs_s = Signal(14)
+            m.d.comb += [is_bcn.eq(f_flags[1] & f_flags[2] & ~f_flags[0]), pifs_s.eq(difs_s - slot_s),
+                         ifs_s.eq(Mux(is_bcn, pifs_s, difs_s))]
+        else:
+            ifs_s = difs_s
         medium_busy = Signal()
         m.d.comb += medium_busy.eq(busy_rx | self.ext_busy | self.tx_any | a_busy | self.ot_busy | self.dt_busy)
         res_st = Signal(4); res_go = Signal()
@@ -419,10 +430,10 @@ class ApMac(wiring.Component):
                     m.d.sync += [idle_us.eq(0), slot_c.eq(0)]
                 with m.Elif(~ctl[4] | f_flags[3]):
                     m.next = "REQ"
-                with m.Elif(idle_us < difs_s):
+                with m.Elif(idle_us < ifs_s):
                     with m.If(self.stb):
                         m.d.sync += idle_us.eq(idle_us + 1)
-                with m.Elif(bo == 0):
+                with m.Elif(((bo == 0) | is_bcn) if self.beacon_pifs else (bo == 0)):
                     m.next = "REQ"
                 with m.Elif(self.stb):
                     with m.If(slot_c + 1 >= slot_s):
@@ -620,7 +631,9 @@ class WifiAp(wiring.Component):
 
     def __init__(self, d_ofdm=D_OFDM, d_dsss=D_DSSS, status_log2=STATUS_PERIOD_LOG2, rx_opcode=None, rx_source=None,
                  opcodes=(CMD_WIFI_AP, CMD_WIFI_TXD, CMD_WIFI_TXH), source=SRC_WAP, csi=False, csi_opcode=None,
-                 csi_source=None, csi_en_reset=1, rx_rotator="cordic", rx_max_rate=54):
+                 csi_source=None, csi_en_reset=1, rx_rotator="cordic", rx_max_rate=54, beacon_pifs=False):
+        # beacon_pifs: ApMac(beacon_pifs=True): beacons go after PIFS of idle medium without backoff (default off)
+        self.beacon_pifs = beacon_pifs
         # rx_rotator / rx_max_rate: the OFDM receiver's resource trades (WifiApRx rotator / max_rate, APRX_NOTES
         # "Build options"); the defaults are the full receiver. A max_rate below 54 also needs the host to keep
         # the BSS's rates at or below it (Supported Rates, the clients' rate choice): the receiver reports the
@@ -661,7 +674,8 @@ class WifiAp(wiring.Component):
         m.submodules.drx = drx = ResetInserter(dsss_off)(DsssRx())
         m.submodules.otx = otx = WifiTx(period=2)
         m.submodules.dtx = dtx = DsssTx(period=2)
-        m.submodules.mac = mac = ApMac(self.d_ofdm, self.d_dsss, self.status_log2, opcodes=self.opcodes, source=self.source)
+        m.submodules.mac = mac = ApMac(self.d_ofdm, self.d_dsss, self.status_log2, opcodes=self.opcodes, source=self.source,
+                                       **({"beacon_pifs": True} if self.beacon_pifs else {}))
         self.rx, self.drx, self.otx, self.dtx, self.mac = rx, drx, otx, dtx, mac
         m.d.comb += dsss_off.eq(~mac.dsss_en)
         m.d.comb += [
