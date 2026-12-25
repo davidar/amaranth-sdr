@@ -100,7 +100,7 @@ def read(buf):
     """One VITA 49 packet (bytes, big-endian words, exactly one packet) -> dict: ptype, class_id (None or dict oui,
     info_class, packet_class, pad_bits), count, size, tsi, tsf, tsm (context) or indicators (data: bits 26-24 as
     trailer, bit 25, bit 24), sid (None for types 0 / 2), int_ts, frac_ts (None when absent), trailer (data, None when
-    absent), payload (data: the sample bytes; extension context: the application words as bytes), and for IF context
+    absent), payload (data: the sample bytes; extension data: the application words as bytes), and for IF context
     (type 4): cif0, change, cifs, fields, raw, rest. ReadError if the packet is malformed."""
     b = bytes(buf)
     if len(b) < 4 or len(b) % 4: raise ReadError("packet of %d bytes" % len(b))

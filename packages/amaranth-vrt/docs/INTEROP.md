@@ -2,7 +2,7 @@
 
 What each third-party VITA 49 / DIFI tool makes of the packets this package builds, checked 25 Dec 2026 by feeding the
 same packets to every tool (raw UDP payloads, pcaps, live UDP where the tool only listens). "Ours" below means the
-plain packets (`codec.pack_data` / `pack_context` / `pack_ext_context`, which are what `VrtStream` sends); "DIFI"
+plain packets (`codec.pack_data` / `pack_context` / `pack_ext_data`, which are what `VrtStream` sends); "DIFI"
 means the `difi` profile packets. Where a tool and this package disagree the table says who departs from the
 published descriptions; a tool that departs is listed as a tool limitation, not followed.
 
@@ -28,19 +28,19 @@ transport is VITA 49-derived and uses header bits 25/24 as start/end of burst (s
 
 ## Results: the plain packets
 
-| Tool | IF data sc16 | sc12 | IF context | TSI 1 (UTC) | Extension context |
+| Tool | IF data sc16 | sc12 | IF context | TSI 1 (UTC) | Extension data (application payload) |
 |---|---|---|---|---|---|
-| tshark `vrt` | header + timestamps, payload as bytes | as sc16 | every field right; repeat count and vector size shown as stored (0 = 1) | right | header only |
-| VITA 49.2 Lua | right | right | right | right | header right; application words walked as CIF words (tool assumption) |
+| tshark `vrt` | header + timestamps, payload as bytes | as sc16 | every field right; repeat count and vector size shown as stored (0 = 1) | right | header ("Extension data packet with stream ID") + payload bytes |
+| VITA 49.2 Lua | right | right | right | right | "Extension Data", payload words |
 | DIFI Lua | ignored (not DIFI) | ignored | ignored | ignored | ignored |
 | DIFI certify | data parse assumes the DIFI prologue | | **raises** "Packet size 60 does not match expected size 108" (stops the run instead of reporting noncompliance) | | |
 | gr-difi | reads the payload from byte 28 (DIFI prologue): first 2 samples lost, timestamps garbage; **reads 16-bit components in host order** (little-endian on x86; the departure is gr-difi's, see below) | not supported | behaviour 0 throws (size not 108); 1/2 pass data; 3 drops all | garbage (as data) | |
 | SoapyVITA49 dump | header + timestamps | "ci12 link-efficient" | RF, rate, gain, format right; **IF band offset not reported** | right, UTC sanity check | "context did not decode" |
-| SoapyVITA49 `readStream` (CS16) | samples exact, time from the counter | right (the 12-bit values, i.e. the sample with its low 4 bits cleared) | rate, frequency, gain picked up | samples exact, time in ns from UTC | |
-| libvrt | right | right | every field right | right | right |
-| vita49-rs | right, byte-identical re-serialisation | right | every field right (raw) | right | right |
-| vrt-rs | right | right | **stream ID read as the timestamp** (tool bug: it treats context packets as SID-less) | as context | as context |
-| vrtigo | right | right | right | right | refused unless the application payload parses as CIF words (tool assumption) |
+| SoapyVITA49 `readStream` (CS16) | samples exact, time from the counter | right (the 12-bit values, i.e. the sample with its low 4 bits cleared) | rate, frequency, gain picked up | samples exact, time in ns from UTC | not tried (not a sample stream) |
+| libvrt | right | right | every field right | right | right (validated) |
+| vita49-rs | right, byte-identical re-serialisation | right | every field right (raw) | right | right, byte-identical re-serialisation |
+| vrt-rs | right | right | **stream ID read as the timestamp** (tool bug: it treats context packets as SID-less) | as context | right |
+| vrtigo | right | right | right | right | right (payload size checked) |
 | vtivrt | framed; no CIF decode; TSF 1 timestamp read as 0 (honours picoseconds only); payload as int32 words | | raw words | | |
 
 The packet count: the VITA 49.2 Lua dissector and DIFI's checker track the 4-bit count per (packet type, stream ID),
@@ -82,11 +82,14 @@ Version + context + 4 data packets, sc16 and sc12, TSI 1:
   noncompliant. Its context construct reads the reference level from [31:16] of its word and the gain stages in the
   reverse order (marked TODO in its source); libvrt, Wireshark, gr-difi and this package use [15:0] (VITA's layout).
   Our DIFI packets carry reference level 0 and gain 0, so the order makes no difference to its verdict.
-- vrt-rs parses IF and extension context packets without a stream ID.
+- vrt-rs parses IF and extension context packets without a stream ID (extension data is read right).
 - SoapyVITA49 does not use the IF band offset: a client tunes to the RF reference, so a stream whose band is offset
   from the RF reference (a DDC channel) appears off-centre by that offset.
-- The VITA 49.2 Lua dissector and vrtigo read an extension context packet's payload as CIF words; extension context
-  payloads are application-defined.
+- Extension context (type 5) is not a home for an opaque application payload in practice: vrtigo refuses such a
+  packet ("fields not supported by this implementation") and the VITA 49.2 Lua dissector walks its words as CIF
+  enables; both read a context payload as CIF0 and fields, and CIF0 has no opaque block. This package therefore
+  packs application words as extension data (type 3), which all of the tools above pass through (settled by tool
+  consensus, standard not consulted).
 - vtivrt implements VTI's instrument framing over TCP; it is not a general reader.
 
 ## This package's own departures

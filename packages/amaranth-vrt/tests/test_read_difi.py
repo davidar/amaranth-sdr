@@ -27,8 +27,8 @@ def test_read_takes_every_codec_packet():
     pf = f["payload_format"]
     assert not pf["packing_link_efficient"] and pf["real_complex"] == 1 and pf["item_size_minus_1"] == 15
     assert R.read(V.pack_context(0, 0, 0, 1, 0, sc12=True))["fields"]["payload_format"]["packing_link_efficient"]
-    e = R.read(V.pack_ext_context(1, 0x100, 5, [1, 2, 3]))
-    assert e["ptype"] == 5 and e["payload"] == struct.pack(">III", 1, 2, 3)
+    e = R.read(V.pack_ext_data(1, 0x100, 5, [1, 2, 3]))
+    assert e["ptype"] == 3 and e["payload"] == struct.pack(">III", 1, 2, 3)
     u = R.read(V.pack_data(0, 1, 77, iq, utc_sec=1_700_000_000))
     assert (u["tsi"], u["int_ts"], u["frac_ts"]) == (1, 1_700_000_000, 77)
 

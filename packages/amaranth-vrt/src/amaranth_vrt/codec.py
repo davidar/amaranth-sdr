@@ -4,7 +4,7 @@ against them. Stock `tshark -d udp.port==N,vrt` decodes every field of these pac
 
 Packets are big-endian 32-bit words:
 
-    word 0   header: [31:28] packet type (1 IF data with stream ID, 4 IF context, 5 extension context), [27] C 0 (no
+    word 0   header: [31:28] packet type (1 IF data with stream ID, 3 extension data with stream ID, 4 IF context), [27] C 0 (no
              class ID), [26] T 0 (no trailer, data) / TSM 0 (context), [25:24] 0, [23:22] TSI, [21:20] TSF 0b01
              (sample count), [19:16] packet count (4 bits, mod 16, one counter per packet stream: per packet type
              and stream ID, so a source's data packets and its context packets count separately), [15:0] packet size
@@ -24,8 +24,11 @@ Packets are big-endian 32-bit words:
              [23] gain, 1 word: [15:0] stage 1, [31:16] stage 2, each signed 1/128 dB
              [21] sample rate, 64-bit Hz with a 20-bit fraction
              [15] data packet payload format, 2 words (payload_format)
-    extension context (pack_ext_context): words 0-4 as above with packet type 5, then the user's words; the meaning
-             of the payload is the application's (VITA leaves it to the stream's definition).
+    extension data (pack_ext_data): words 0-4 as above with packet type 3 (extension data with stream ID), then the
+             user's words, whose meaning the application defines. Not extension context (type 5): strict readers
+             (vrtigo, the VITA 49.2 Lua dissector) parse a context packet's payload as CIF words and fields, and
+             CIF0 has no block for opaque application words, so an application payload belongs in an extension
+             data packet, which every tool tried passes through (settled by tool consensus, standard not consulted).
 
 Loss: the 4-bit count (mod 16) plus the timestamp jump, which gives the exact samples lost (LossTracker).
 
@@ -38,15 +41,15 @@ import struct
 import numpy as np
 
 __all__ = [
-    "PT_DATA_SID", "PT_CONTEXT", "PT_EXT_CONTEXT", "TSI_UTC", "TSI_OTHER", "TSF_SAMPLES", "VRT_HDR_WORDS",
+    "PT_DATA_SID", "PT_EXT_DATA", "PT_CONTEXT", "PT_EXT_CONTEXT", "TSI_UTC", "TSI_OTHER", "TSF_SAMPLES", "VRT_HDR_WORDS",
     "VRT_HDR_BYTES", "HDR_BYTES", "CIF_CHANGE", "CIF_RF_REF", "CIF_IF_OFFSET", "CIF_GAIN", "CIF_SAMPLE_RATE",
     "CIF_PAYLOAD_FMT", "CIF0", "CTX_FIELD_WORDS", "CTX_VRT_WORDS", "CTX_PAYLOAD_BYTES", "RADIX",
     "VrtError", "max_samples", "hz_fixed", "fixed_hz", "payload_format", "is_sc12", "sc12_words", "sc12_samples",
     "sc12_pack", "sc12_unpack", "vrt_header", "ts_words", "iq_array", "pack_data", "gain_field", "gain_db",
-    "pack_context", "parse", "LossTracker", "pack_ext_context", "parse_ext_context",
+    "pack_context", "parse", "LossTracker", "pack_ext_data", "parse_ext_data",
 ]
 
-PT_DATA_SID, PT_CONTEXT, PT_EXT_CONTEXT = 1, 4, 5
+PT_DATA_SID, PT_EXT_DATA, PT_CONTEXT, PT_EXT_CONTEXT = 1, 3, 4, 5
 TSI_UTC, TSI_OTHER, TSF_SAMPLES = 1, 3, 1        # TSI 1 = UTC, 3 = other; TSF 1 = sample count
 VRT_HDR_WORDS = 5                # header, stream ID, integer ts, fractional ts (2)
 VRT_HDR_BYTES = 4 * VRT_HDR_WORDS
@@ -262,19 +265,19 @@ def parse(buf, sc12=False):
     return d
 
 
-def pack_ext_context(count, sid, ts, words, utc_sec=None):
-    """An extension context packet (type 5, no class ID, TSM 0, TSF 1): the header words 0-4 and `words` (32-bit,
-    big-endian on the wire) as its payload, whose meaning the application defines."""
+def pack_ext_data(count, sid, ts, words, utc_sec=None):
+    """An extension data packet (type 3: with stream ID, no class ID, no trailer, TSF 1): the header words 0-4 and
+    `words` (32-bit, big-endian on the wire) as its payload, whose meaning the application defines."""
     w = np.asarray(words, dtype=">u4")
     if VRT_HDR_WORDS + len(w) > 0xFFFF: raise VrtError("%d words: the packet size field is 16 bits" % len(w))
-    hdr = vrt_header(PT_EXT_CONTEXT, count, VRT_HDR_WORDS + len(w), TSI_OTHER if utc_sec is None else TSI_UTC)
+    hdr = vrt_header(PT_EXT_DATA, count, VRT_HDR_WORDS + len(w), TSI_OTHER if utc_sec is None else TSI_UTC)
     return struct.pack(">IIIII", hdr, sid, *ts_words(ts, utc_sec)) + w.tobytes()
 
 
-def parse_ext_context(buf):
-    """An extension context packet -> dict (the header fields as parse, and words: the payload as a uint32 array)."""
+def parse_ext_data(buf):
+    """An extension data packet -> dict (the header fields as parse, and words: the payload as a uint32 array)."""
     b = bytes(buf)
-    d = _header(b, (PT_EXT_CONTEXT,))
+    d = _header(b, (PT_EXT_DATA,))
     d["words"] = np.frombuffer(b, dtype=">u4", offset=HDR_BYTES).astype(np.uint32)
     return d
 

@@ -1,5 +1,5 @@
 """The pure-Python VRT codec: header and field layout byte for byte, sc12 packing, parse of every field and of field
-subsets, extension context packets, the loss tracker in both timestamp domains."""
+subsets, extension data packets, the loss tracker in both timestamp domains."""
 import struct
 
 import numpy as np
@@ -88,18 +88,18 @@ def test_utc_timestamps():
     assert c["utc"] == (7, 5)
 
 
-def test_extension_context():
+def test_extension_data():
     w = np.arange(10, dtype=np.uint32) * 0x01020304
-    d = V.pack_ext_context(7, 0x101, 0x123456789A, w)
-    assert d[:4] == bytes([0x50, 0xD7, 0x00, 15]) and len(d) == 20 + 40
+    d = V.pack_ext_data(7, 0x101, 0x123456789A, w)
+    assert d[:4] == bytes([0x30, 0xD7, 0x00, 15]) and len(d) == 20 + 40
     assert d[4:8] == (0x101).to_bytes(4, "big") and d[12:20] == (0x123456789A).to_bytes(8, "big")
     assert d[20:24] == (0).to_bytes(4, "big") and d[24:28] == (0x01020304).to_bytes(4, "big")
-    p = V.parse_ext_context(d)
-    assert (p["ptype"], p["count"], p["sid"], p["ts"]) == (5, 7, 0x101, 0x123456789A) and (p["words"] == w).all()
-    u = V.parse_ext_context(V.pack_ext_context(1, 2, 99, [1, 2], utc_sec=5))
+    p = V.parse_ext_data(d)
+    assert (p["ptype"], p["count"], p["sid"], p["ts"]) == (3, 7, 0x101, 0x123456789A) and (p["words"] == w).all()
+    u = V.parse_ext_data(V.pack_ext_data(1, 2, 99, [1, 2], utc_sec=5))
     assert u["utc"] == (5, 99) and list(u["words"]) == [1, 2]
     with pytest.raises(V.VrtError):
-        V.parse_ext_context(V.pack_data(0, 0, 0, np.zeros((1, 2), np.int16)))   # an IF data packet
+        V.parse_ext_data(V.pack_data(0, 0, 0, np.zeros((1, 2), np.int16)))      # an IF data packet
     with pytest.raises(V.VrtError):
         V.parse(d)                                                              # parse takes IF data / context only
 

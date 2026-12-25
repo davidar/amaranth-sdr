@@ -38,9 +38,14 @@ IF context packet (type 4): the same header (TSM 0), CIF0, then RF reference, IF
 2-word payload format, 15 words in all. The change indicator is 1 for contexts sent at a start, a settings change, a
 request or a takeover, 0 for the periodic repeat, and 1 whenever the RF reference is still 0 (not yet known).
 
-Extension context packet (type 5): the header and then words whose meaning the application defines. The codec packs
-and parses them; there is no gateware framer for them in this package (an application's framer only needs
-`codec.vrt_header(PT_EXT_CONTEXT, ...)` for its header word).
+Extension data packet (type 3, with stream ID): the header and then words whose meaning the application defines. The
+codec packs and parses them; there is no gateware framer for them in this package (an application's framer only
+needs `codec.vrt_header(PT_EXT_DATA, ...)` for its header word). Why not extension context (type 5): vrtigo and the
+VITA 49.2 Lua dissector, two independent strict readers, parse a context packet's payload as CIF0 and its fields
+(vrtigo refuses the packet when the words do not form a supported CIF structure; the Lua dissector walks the words as
+CIF enables), and CIF0 has no field for an opaque block of application words. Extension data with the same payload
+parses in vrtigo, libvrt (validated), vita49-rs (byte-identical re-serialisation), vrt-rs and the Lua dissector
+("Extension Data", payload words). Settled by tool consensus, standard not consulted; the packets cost the same bytes.
 
 ## 3. VrtStream
 
@@ -120,7 +125,7 @@ the block it replaced. The bare default suits a datagram or packet sink that tak
 
 ## 6. Tests
 
-- `tests/test_codec.py`: byte layouts of data, context, extension context and UTC packets; sc12 vectors; field subsets
+- `tests/test_codec.py`: byte layouts of data, context, extension data and UTC packets; sc12 vectors; field subsets
   and refusals; `LossTracker` in both timestamp domains and per packet stream.
 - `tests/test_stream.py`: Amaranth simulation with the bare framing; every packet rebuilt byte for byte with the codec;
   continuity of samples and timestamps; whole-chunk drops vs the timestamp jump and the counters; context cadence,
