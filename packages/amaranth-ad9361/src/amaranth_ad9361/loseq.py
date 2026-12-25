@@ -150,6 +150,9 @@ class LoSeq(Elaboratable):
       ev_word/ev_valid/ev_ready  event words (ev_ready pops)
       stat/cnt/tim/aux/freq   out  the five status registers (docs/CONTROL.md section 4)
       mine_on_wire            out  the sequencer's own message is the one the SpiMaster runs now
+      hold_timed              in   queued (timed) GOs wait while high: a due head stays queued and starts when it falls
+                                   (a client that moved the LO with an immediate GO keeps it there for its own use
+                                   without cancelling the queue; immediate GOs and home requests are unaffected)
       slots_ok                in   the receivers follow lo_ble: a hold row away from home releases away_hold while
                                    the epoch's window is on the 2 MHz grid
       lo_ble                  out  [6:0] shift of the epoch's RX LO from home in 2 MHz steps (signed: BLE channels),
@@ -169,7 +172,7 @@ class LoSeq(Elaboratable):
         self.gate_lead, self.settle_log2, self.timeout_log2 = gate_lead, settle_log2, timeout_log2
         self.dwell_unit_log2, self.skid_depth, self.ev_depth = dwell_unit_log2, skid_depth, ev_depth
         self.cmd = Signal(32); self.cmd_stb = Signal()
-        self.resetb = Signal(); self.wdt_tripped = Signal(); self.time24 = Signal(24)
+        self.resetb = Signal(); self.wdt_tripped = Signal(); self.time24 = Signal(24); self.hold_timed = Signal()
         self.wr_stb = Signal(); self.wr_word = Signal(24)
         self.h_valid = Signal(); self.h_data = Signal(32); self.h_last = Signal(); self.h_tag = Signal(8)
         self.op_valid = Signal(); self.op_data = Signal(32); self.op_last = Signal(); self.op_tag = Signal(8)
@@ -326,7 +329,7 @@ class LoSeq(Elaboratable):
             with m.Elif(~tq.r_rdy):
                 m.d.sync += flushing.eq(0)
             m.d.comb += [tq_head.eq(tq.r_rdy),
-                         tq_due.eq(tq.r_rdy & ~flushing & ~(self.time24 - tq.r_data[0:24])[23]),
+                         tq_due.eq(tq.r_rdy & ~flushing & ~self.hold_timed & ~(self.time24 - tq.r_data[0:24])[23]),
                          tq_row.eq(tq.r_data[24 + 13:48]), tq_dwell.eq(tq.r_data[24:24 + 13]),
                          tq.r_en.eq(tq_take | ((tq_flush | flushing) & tq.r_rdy)), tq_level.eq(tq.level)]
             with m.If(is_ctl & self.cmd[3]):

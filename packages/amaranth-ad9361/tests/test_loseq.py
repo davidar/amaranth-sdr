@@ -325,6 +325,24 @@ def test_timed_go_starts_at_its_time():
     assert [x["cause"] for x in gos] == [L.CAUSE_TIMED] * 2 and gos[0]["t24"] >= T1 and gos[1]["t24"] >= T2
 
 
+def test_hold_timed_keeps_a_due_go_queued():
+    """hold_timed high: a timed GO whose time passes stays queued (no gate, no refusal) and starts when the hold falls;
+    an immediate GO still runs during the hold."""
+    lead = 3000
+    log, marks, model, _, ev = run([("spi", host_setup()), ("until", ready, 60000), ("set", "hold_timed", 1),
+                                    ("cmdf", lambda n: L.at_word(n + lead)), ("cmd", L.go_word(rx=1)),
+                                    ("wait", lead + 2000), ("mark", "held"),
+                                    ("cmd", L.go_word(rx=2)), ("until", gated, 400), ("until", released, 40000),
+                                    ("wait", 200), ("mark", "rel"), ("set", "hold_timed", 0),
+                                    ("until", gated, 400), ("until", released, 40000), ("wait", 100)])
+    by_t = {s["t"]: s for s in log}
+    assert (by_t[marks["held"]]["aux"] >> 13) & 7 == 1                  # still queued past its time
+    gos = [x for x in gd(ev) if x["kind"] == "go"]
+    assert [x["cause"] for x in gos] == [L.CAUSE_HOST, L.CAUSE_TIMED]
+    assert [x["result"] for x in gd(ev) if x["kind"] == "done"] == [L.RES_OK, L.RES_OK]
+    assert gos[1]["t24"] >= marks["rel"] & 0xFFFFFF
+
+
 def test_timed_go_refusals_and_flush():
     far = 1 << 20
     script = [("spi", host_setup()), ("until", ready, 60000),

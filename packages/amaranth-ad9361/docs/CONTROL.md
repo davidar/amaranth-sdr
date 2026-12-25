@@ -151,7 +151,7 @@ Command words are `{opcode[31:24], argument[23:0]}` (`opcodes`, default `OPCODES
 | GO | `[23:21]` RX profile, `[20]` RX recall, `[19:17]` TX profile, `[16]` TX recall, `[15:14]` RX port (0 keep, 1 B, 2 C, 3 A), `[13]` hold while away, `[12:0]` dwell in units of 2^`dwell_unit_log2` clocks (0 = stay) |
 | HOME | the same row (`[23:13]`): sets what home is (no move) |
 | CTL | `[0]` clear a fault, `[1]` cancel the dwell, `[2]` go home, `[3]` flush the timed queue |
-| AT | `[23:0]` a sample time: the next GO is queued (`timed_depth` deep) and starts when `time24` passes it |
+| AT | `[23:0]` a sample time: the next GO is queued (`timed_depth` deep) and starts when `time24` passes it and the `hold_timed` input is low (a held head starts when the hold falls, however late) |
 | FREQ | `[23:21]` RX profile, `[20]` valid, `[13]` not a whole MHz, `[12:0]` the profile's RX LO in MHz |
 
 `go_word`, `at_word` and `freq_word` build them. AT and FREQ exist only with `epoch_tags=True`.
