@@ -79,7 +79,6 @@ def test_difi_data_layout():
     # sc12: zero-fill bits recorded in the class ID's pad field (5 samples = 120 bits in 4 words: 8 bits)
     s = R.read(D.pack_data(0, 1, 0, iq[:5], sc12=True))
     assert s["class_id"]["pad_bits"] == 8 and s["tsi"] == V.TSI_OTHER and len(s["payload"]) == 16
-    assert D.pack_data(0, 1, 0, iq[:2], big_endian=False)[28:32] == iq[:1].astype("<i2").tobytes()
 
 
 def test_difi_context_layout():

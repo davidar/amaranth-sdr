@@ -99,13 +99,13 @@ def run(n_fast, *, enable=(10, None), stb_every=2, chunk=0, cont=1, nburst=0, sr
     return out, st, sent
 
 
-def check(packets, sent, big_endian=True, flat_of_utc=None):
+def check(packets, sent, flat_of_utc=None):
     """Byte-exact rebuild of every bare packet; returns the parsed packets. flat_of_utc(sec, ticks): the sample number
     of a UTC timestamp."""
     res, fmt12 = [], {}
     for b in packets:
         sid = int.from_bytes(b[4:8], "big")
-        p = V.parse(b, big_endian, sc12=fmt12.get(sid, False))
+        p = V.parse(b, sc12=fmt12.get(sid, False))
         us = p["utc"][0] if p["utc"] is not None else None
         p["k0"] = k0 = flat_of_utc(*p["utc"]) if us is not None else p["ts"]
         if p["ptype"] == V.PT_DATA_SID:
@@ -113,10 +113,10 @@ def check(packets, sent, big_endian=True, flat_of_utc=None):
             if fmt12.get(sid):
                 exp = exp & ~0xF
             assert np.array_equal(p["iq"], exp), p["ts"]
-            ref = V.pack_data(p["count"], sid, p["ts"], exp, big_endian, utc_sec=us, sc12=fmt12.get(sid, False))
+            ref = V.pack_data(p["count"], sid, p["ts"], exp, utc_sec=us, sc12=fmt12.get(sid, False))
         else:
             fmt12[sid] = p["sc12"]
-            ref = V.pack_context(p["count"], sid, p["ts"], RATE[sid], IFO[sid], p["change"], big_endian,
+            ref = V.pack_context(p["count"], sid, p["ts"], RATE[sid], IFO[sid], p["change"],
                                  rf_hz=V.fixed_hz(p["rf_raw"]), gain=p["gain"], utc_sec=us, sc12=p["sc12"])
         assert b == ref
         res.append(p)
@@ -153,10 +153,15 @@ def test_chunk_register_and_runtime_cap():
     assert all(len(p["iq"]) == 30 for p in d[:-1]) and all(len(b) <= 140 for b in out)
 
 
-def test_little_endian_payload_and_flag():
-    out, st, sent = run(2000, big_endian=False, chunk=50)
-    res = check(out, sent, big_endian=False)
-    assert res[0]["big_endian"] is False and res[0]["payload_format"][0] & V.PFMT_LE
+def test_payload_big_endian_no_reserved_bits():
+    """VITA 49 has no byte-order field: components are big-endian; payload format word 1 [12] (reserved in 49.0,
+    the data item fraction size in 49.2) stays 0."""
+    out, st, sent = run(2000, chunk=50)
+    res = check(out, sent)
+    assert not res[0]["payload_format"][0] & (1 << 12)
+    d = data(res)[0]
+    raw = next(b for b in out if int.from_bytes(b[0:4], "big") >> 28 == V.PT_DATA_SID)
+    assert raw[20:24] == np.array([sent[d["ts"]]], dtype=">i2").tobytes()
 
 
 def test_overflow_drops_whole_chunks_gap_and_timestamp_jump():

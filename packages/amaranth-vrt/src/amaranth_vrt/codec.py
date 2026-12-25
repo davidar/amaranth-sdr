@@ -15,7 +15,7 @@ Packets are big-endian 32-bit words:
     word 3-4 fractional timestamp, 64 bits: with TSI 3 the 64-bit sample counter of the first sample (data) / of the
              newest sample when the context was taken (context); with TSI 1 the samples since that UTC second (TSF 1
              rolls over at the second, so word 3 is 0)
-    data:    N samples, sc16 (one 32-bit word each: I then Q, each component big-endian by default) or sc12 (the
+    data:    N samples, sc16 (one 32-bit word each: I then Q, each component big-endian) or sc12 (the
              link-efficient 12-bit packing, below). No trailer.
     context: word 5 CIF0, then the fields in descending CIF0 bit order:
              [31] change indicator
@@ -40,7 +40,7 @@ import numpy as np
 __all__ = [
     "PT_DATA_SID", "PT_CONTEXT", "PT_EXT_CONTEXT", "TSI_UTC", "TSI_OTHER", "TSF_SAMPLES", "VRT_HDR_WORDS",
     "VRT_HDR_BYTES", "HDR_BYTES", "CIF_CHANGE", "CIF_RF_REF", "CIF_IF_OFFSET", "CIF_GAIN", "CIF_SAMPLE_RATE",
-    "CIF_PAYLOAD_FMT", "CIF0", "CTX_FIELD_WORDS", "CTX_VRT_WORDS", "CTX_PAYLOAD_BYTES", "PFMT_LE", "RADIX",
+    "CIF_PAYLOAD_FMT", "CIF0", "CTX_FIELD_WORDS", "CTX_VRT_WORDS", "CTX_PAYLOAD_BYTES", "RADIX",
     "VrtError", "max_samples", "hz_fixed", "fixed_hz", "payload_format", "is_sc12", "sc12_words", "sc12_samples",
     "sc12_pack", "sc12_unpack", "vrt_header", "ts_words", "iq_array", "pack_data", "gain_field", "gain_db",
     "pack_context", "parse", "LossTracker", "pack_ext_context", "parse_ext_context",
@@ -66,7 +66,6 @@ CTX_PAYLOAD_BYTES = 4 * CTX_VRT_WORDS                           # 60
 # the fields parse() decodes, in wire order: (CIF0 bit, words)
 _CTX_FIELDS = ((CIF_RF_REF, 2), (CIF_IF_OFFSET, 2), (CIF_GAIN, 1), (CIF_SAMPLE_RATE, 2), (CIF_PAYLOAD_FMT, 2))
 
-PFMT_LE = 1 << 12                # payload format word 1, a bit VITA 49.0 reserves: payload components little-endian
 RADIX = 20                       # frequency fields: Hz * 2^20
 
 
@@ -89,18 +88,15 @@ def fixed_hz(v):
     return v / (1 << RADIX)
 
 
-def payload_format(big_endian=True, sc12=False):
+def payload_format(sc12=False):
     """The 2-word data packet payload format field: processing-efficient packing, complex cartesian, signed fixed
     point, no event / channel tags, item packing field 16 bits, data item 16 bits, repeat count 1, vector size 1.
-    big_endian False sets PFMT_LE (a bit VITA 49.0 reserves; Wireshark, following 49.2, shows it as "data item fraction
-    size" 1): the payload components are little-endian, a non-standard option for hosts that want the bus order.
-    sc12: link-efficient packing (word 1 [31]), item packing field 12 bits, data item 12 bits (the I then Q components
-    of each sample packed MSB first across the big-endian 32-bit words, sc12_pack); big-endian only."""
+    Components are big-endian, as VITA 49 defines the payload (there is no byte-order field). sc12: link-efficient
+    packing (word 1 [31]), item packing field 12 bits, data item 12 bits (the I then Q components of each sample packed
+    MSB first across the big-endian 32-bit words, sc12_pack)."""
     if sc12:
-        assert big_endian, "sc12 is big-endian (VITA's bit order) only"
         return (1 << 31) | (1 << 29) | (0 << 24) | ((12 - 1) << 6) | (12 - 1), 0
-    w1 = (0 << 31) | (1 << 29) | (0 << 24) | ((16 - 1) << 6) | (16 - 1) | (0 if big_endian else PFMT_LE)
-    return w1, 0
+    return (0 << 31) | (1 << 29) | (0 << 24) | ((16 - 1) << 6) | (16 - 1), 0
 
 
 def is_sc12(w1):
@@ -170,12 +166,12 @@ def iq_array(samples):
     return a.astype(np.int16).reshape(-1, 2)
 
 
-def pack_data(count, sid, ts, samples, big_endian=True, utc_sec=None, sc12=False):
+def pack_data(count, sid, ts, samples, utc_sec=None, sc12=False):
     """An IF data packet with stream ID. samples: (n, 2) int16 (I, Q) or n bus words Cat(I, Q). utc_sec: TSI 1 with
     these seconds, ts = the first sample's ticks (ts_words). sc12: the 12-bit packing (the top 12 bits of each rail;
     sc12_pack)."""
     iq = iq_array(samples)
-    body = sc12_pack(iq) if sc12 else iq.astype(">i2" if big_endian else "<i2").tobytes()
+    body = sc12_pack(iq) if sc12 else iq.astype(">i2").tobytes()
     vrt = struct.pack(">IIIII", vrt_header(PT_DATA_SID, count, VRT_HDR_WORDS + len(body) // 4,
                                            TSI_OTHER if utc_sec is None else TSI_UTC), sid, *ts_words(ts, utc_sec))
     return vrt + body
@@ -196,7 +192,7 @@ def gain_db(field):
     return s(field & 0xFFFF), s((field >> 16) & 0xFFFF)
 
 
-def pack_context(count, sid, ts, sample_rate_hz, if_offset_hz, change=True, big_endian=True, raw_fields=False,
+def pack_context(count, sid, ts, sample_rate_hz, if_offset_hz, change=True, raw_fields=False,
                  rf_hz=0, gain=0, utc_sec=None, sc12=False):
     """An IF context packet with VrtStream's field set (CIF0). raw_fields: rate / offset / rf_hz already in the 64-bit
     fixed form. gain: the raw gain field (gain_field). An RF reference of 0 (not yet known) forces the change bit, as
@@ -204,7 +200,7 @@ def pack_context(count, sid, ts, sample_rate_hz, if_offset_hz, change=True, big_
     rate = sample_rate_hz if raw_fields else hz_fixed(sample_rate_hz)
     off = if_offset_hz if raw_fields else hz_fixed(if_offset_hz)
     rf = (rf_hz if raw_fields else hz_fixed(rf_hz)) & ((1 << 64) - 1)
-    w1, w2 = payload_format(big_endian, sc12)
+    w1, w2 = payload_format(sc12)
     vrt = struct.pack(">IIIII", vrt_header(PT_CONTEXT, count, CTX_VRT_WORDS, TSI_OTHER if utc_sec is None else TSI_UTC),
                       sid, *ts_words(ts, utc_sec))
     vrt += struct.pack(">IQQIQII", CIF0 | (CIF_CHANGE if change or rf == 0 else 0), rf, off & ((1 << 64) - 1),
@@ -229,19 +225,19 @@ def _header(b, ptypes):
                 int_ts=ints, ts=(th << 32) | tl, utc=(ints, tl) if tsi == TSI_UTC else None)
 
 
-def parse(buf, big_endian=True, sc12=False):
+def parse(buf, sc12=False):
     """An IF data or context packet -> dict (ptype, count, size, sid, tsi, tsf, int_ts, ts, utc; data: iq ((n, 2)
-    int16, decoded with `big_endian` / `sc12`, which the stream's context packet states; sc12 comes back at the sc16
+    int16, big-endian components, decoded as sc12 when `sc12`, which the stream's context packet states; sc12 comes back at the sc16
     scale, value << 4); context: cif0, change, and for each field present (None when absent): rf_hz, if_offset_hz,
     gain (raw field), gain_db (stage 1, stage 2), sample_rate_hz (+ the raw 64-bit fields rf_raw, if_offset_raw,
-    sample_rate_raw), payload_format, big_endian, sc12). Only the CIF0 fields listed in the module docstring are
+    sample_rate_raw), payload_format, sc12). Only the CIF0 fields listed in the module docstring are
     decoded; another CIF0 bit (or CIF1-7) is a VrtError. VrtError if malformed."""
     b = bytes(buf)
     d = _header(b, (PT_DATA_SID, PT_CONTEXT))
     body = b[HDR_BYTES:]
     if d["ptype"] == PT_DATA_SID:
         d["iq"] = sc12_unpack(body) if sc12 else \
-            np.frombuffer(body, dtype=">i2" if big_endian else "<i2").astype(np.int16).reshape(-1, 2)
+            np.frombuffer(body, dtype=">i2").astype(np.int16).reshape(-1, 2)
         return d
     if len(body) < 4: raise VrtError("context packet of %d bytes" % len(b))
     cif = struct.unpack_from(">I", body, 0)[0]
@@ -262,7 +258,7 @@ def parse(buf, big_endian=True, sc12=False):
              sample_rate_hz=None if rate is None else fixed_hz(rate),
              rf_hz=None if rf is None else fixed_hz(rf), gain=gain, gain_db=None if gain is None else gain_db(gain),
              if_offset_raw=off, sample_rate_raw=rate, rf_raw=rf, payload_format=pf,
-             big_endian=None if pf is None else not (pf[0] & PFMT_LE), sc12=None if pf is None else is_sc12(pf[0]))
+             sc12=None if pf is None else is_sc12(pf[0]))
     return d
 
 

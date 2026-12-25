@@ -62,15 +62,12 @@ def payload_format(sc12=False):
     return (1 << 31) | (1 << 29) | ((n - 1) << 6) | (n - 1), 0
 
 
-def pack_data(count, sid, ts, samples, utc_sec=None, sc12=False, big_endian=True):
+def pack_data(count, sid, ts, samples, utc_sec=None, sc12=False):
     """A DIFI sample-count data packet (information class 0x0002, packet class 0x0002): `codec.pack_data`'s payload and
     timestamps behind a 7-word prologue. utc_sec: TSI 1 with these seconds and ts the samples since that second;
-    else TSI 3 (other) with the 64-bit sample counter. sc16 components are big-endian (DIFI and VITA both);
-    big_endian False writes them little-endian with nothing in the packet saying so, which is only for a receiver
-    known to read them in host order on a little-endian host (gr-difi's source block does: docs/INTEROP.md)."""
+    else TSI 3 (other) with the 64-bit sample counter. sc16 components are big-endian (DIFI and VITA both)."""
     iq = C.iq_array(samples)
-    assert big_endian or not sc12, "sc12 is big-endian only"
-    body = C.sc12_pack(iq) if sc12 else iq.astype(">i2" if big_endian else "<i2").tobytes()
+    body = C.sc12_pack(iq) if sc12 else iq.astype(">i2").tobytes()
     pad = (32 * (len(body) // 4) - 24 * len(iq)) if sc12 else 0
     n = 7 + len(body) // 4
     tsi = C.TSI_OTHER if utc_sec is None else C.TSI_UTC

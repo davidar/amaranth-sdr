@@ -22,9 +22,9 @@ hand:
   signed 16-bit stages in 1/128 dB. Wireshark agrees on all of these.
 - Payload format word 1: [31] packing method (1 = link efficient), [29] real/complex type 01 = complex cartesian,
   [28:24] data item format 0 = signed fixed point, [11:6] item packing field size - 1, [5:0] data item size - 1.
-  Bit 12 (`PFMT_LE`) is reserved in 49.0 (49.2 uses the field for the data item fraction size); setting it to mark
-  little-endian components is this package's own, non-standard option (off by default) for hosts that want the
-  sample bus order.
+  Bit 12 is reserved in 49.0 (49.2 uses the field for the data item fraction size) and is always 0 here. There is
+  no byte-order field: the components are big-endian, and this package writes nothing else (an earlier development
+  state had a little-endian option flagged in bit 12; it was removed because no VITA reader honours it).
 
 ## 2. Packet formats
 
@@ -135,7 +135,6 @@ the block it replaced. The bare default suits a datagram or packet sink that tak
 - The context field set is fixed at elaboration (the five fields above); a build-time field list would make the
   context packet smaller for consumers that need less.
 - sc12 is big-endian only (VITA's bit order).
-- Little-endian payloads use a reserved payload-format bit (`PFMT_LE`), a non-standard choice; off by default.
 - No VRT-in (depacketiser) side in this release.
 - The plain packets are not DIFI packets: DIFI requires a class ID with the DIFI OUI, a 7-word data prologue, a
   27-word context with a fixed field set (adding bandwidth, IF reference, reference point, reference level, timestamp

@@ -19,8 +19,6 @@ def test_data_packet_layout_and_round_trip():
     p = V.parse(b)
     assert (p["ptype"], p["count"], p["sid"], p["ts"], p["int_ts"], p["utc"]) == (1, 5, 3, 1 << 40, 0, None)
     assert np.array_equal(p["iq"], iq)
-    le = V.pack_data(5, 3, 7, iq, big_endian=False)
-    assert le[20:24] == bytes.fromhex("0100feff") and np.array_equal(V.parse(le, big_endian=False)["iq"], iq)
     words = (iq[:, 0].astype(np.uint16).astype(np.uint32) | (iq[:, 1].astype(np.uint16).astype(np.uint32) << 16))
     assert V.pack_data(5, 3, 1 << 40, words) == b                      # bus words Cat(I, Q) give the same packet
     with pytest.raises(V.VrtError):
@@ -32,7 +30,7 @@ def test_data_packet_layout_and_round_trip():
 def test_context_packet_fields():
     c = V.parse(V.pack_context(6, 2, 99, 2e6, -3.5e6, change=False, rf_hz=2400e6 + 0.5, gain=V.gain_field(40.25)))
     assert c["cif0"] == V.CIF0 == 0x0AA08000 and not c["change"] and c["sample_rate_hz"] == 2e6
-    assert c["if_offset_hz"] == -3.5e6 and c["big_endian"] and not c["sc12"]
+    assert c["if_offset_hz"] == -3.5e6 and not c["sc12"]
     assert c["rf_hz"] == 2400e6 + 0.5 and c["gain"] == 0x00001420 and c["gain_db"] == (40.25, 0.0)
     assert len(V.pack_context(0, 0, 0, 1, 0)) == V.CTX_PAYLOAD_BYTES == 60
     assert V.gain_db(V.gain_field(-3.5, 1)) == (-3.5, 1.0)
@@ -40,7 +38,6 @@ def test_context_packet_fields():
         V.gain_field(300)
     z = V.parse(V.pack_context(0, 0, 0, 1, 0, change=False))          # RF reference unknown (0): change indicator
     assert z["change"] and z["rf_hz"] == 0 and z["gain"] == 0
-    assert V.parse(V.pack_context(0, 0, 0, 1, 0, big_endian=False))["big_endian"] is False
     assert V.hz_fixed(-1) == (1 << 64) - (1 << 20) and V.fixed_hz(V.hz_fixed(-1.25)) == -1.25
     assert V.max_samples(1452) == 358
 

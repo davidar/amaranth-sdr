@@ -28,20 +28,20 @@ transport is VITA 49-derived and uses header bits 25/24 as start/end of burst (s
 
 ## Results: the plain packets
 
-| Tool | IF data sc16 | sc16 `PFMT_LE` | sc12 | IF context | TSI 1 (UTC) | Extension context |
-|---|---|---|---|---|---|---|
-| tshark `vrt` | header + timestamps, payload as bytes | as sc16 (bit 12 shown raw) | as sc16 | every field right; repeat count and vector size shown as stored (0 = 1) | right | header only |
-| VITA 49.2 Lua | right | right | right | right | right | header right; application words walked as CIF words (tool assumption) |
-| DIFI Lua | ignored (not DIFI) | ignored | ignored | ignored | ignored | ignored |
-| DIFI certify | data parse assumes the DIFI prologue | | | **raises** "Packet size 60 does not match expected size 108" (stops the run instead of reporting noncompliance) | | |
-| gr-difi | reads the payload from byte 28 (DIFI prologue): first 2 samples lost, timestamps garbage; **reads 16-bit components in host order** | samples exact apart from the 2 lost (host order = little-endian on x86) | not supported | behaviour 0 throws (size not 108); 1/2 pass data; 3 drops all | garbage (as data) | |
-| SoapyVITA49 dump | header + timestamps | not flagged | "ci12 link-efficient" | RF, rate, gain, format right; **IF band offset not reported** | right, UTC sanity check | "context did not decode" |
-| SoapyVITA49 `readStream` (CS16) | samples exact, time from the counter | **samples byte-swapped** (the module warns: "try data_endian=little") | right (the 12-bit values, i.e. the sample with its low 4 bits cleared) | rate, frequency, gain picked up | samples exact, time in ns from UTC | |
-| libvrt | right | **refused**: "reserved bits set" (bit 12) | right | every field right | right | right |
-| vita49-rs | right, byte-identical re-serialisation | right | right | every field right (raw) | right | right |
-| vrt-rs | right | right | right | **stream ID read as the timestamp** (tool bug: it treats context packets as SID-less) | as context | as context |
-| vrtigo | right | right | right | right | right | refused unless the application payload parses as CIF words (tool assumption) |
-| vtivrt | framed; no CIF decode; TSF 1 timestamp read as 0 (honours picoseconds only); payload as int32 words | | | raw words | | |
+| Tool | IF data sc16 | sc12 | IF context | TSI 1 (UTC) | Extension context |
+|---|---|---|---|---|---|
+| tshark `vrt` | header + timestamps, payload as bytes | as sc16 | every field right; repeat count and vector size shown as stored (0 = 1) | right | header only |
+| VITA 49.2 Lua | right | right | right | right | header right; application words walked as CIF words (tool assumption) |
+| DIFI Lua | ignored (not DIFI) | ignored | ignored | ignored | ignored |
+| DIFI certify | data parse assumes the DIFI prologue | | **raises** "Packet size 60 does not match expected size 108" (stops the run instead of reporting noncompliance) | | |
+| gr-difi | reads the payload from byte 28 (DIFI prologue): first 2 samples lost, timestamps garbage; **reads 16-bit components in host order** | not supported | behaviour 0 throws (size not 108); 1/2 pass data; 3 drops all | garbage (as data) | |
+| SoapyVITA49 dump | header + timestamps | "ci12 link-efficient" | RF, rate, gain, format right; **IF band offset not reported** | right, UTC sanity check | "context did not decode" |
+| SoapyVITA49 `readStream` (CS16) | samples exact, time from the counter | right (the 12-bit values, i.e. the sample with its low 4 bits cleared) | rate, frequency, gain picked up | samples exact, time in ns from UTC | |
+| libvrt | right | right | every field right | right | right |
+| vita49-rs | right, byte-identical re-serialisation | right | every field right (raw) | right | right |
+| vrt-rs | right | right | **stream ID read as the timestamp** (tool bug: it treats context packets as SID-less) | as context | as context |
+| vrtigo | right | right | right | right | refused unless the application payload parses as CIF words (tool assumption) |
+| vtivrt | framed; no CIF decode; TSF 1 timestamp read as 0 (honours picoseconds only); payload as int32 words | | raw words | | |
 
 The packet count: the VITA 49.2 Lua dissector and DIFI's checker track the 4-bit count per (packet type, stream ID),
 as the published descriptions require. `VrtStream` and the codec keep it that way (since 0.1.0; an earlier
@@ -62,13 +62,13 @@ Version + context + 4 data packets, sc16 and sc12, TSI 1:
 | vita49-rs | every packet right, byte-identical re-serialisation, version packet's CIF1 decoded |
 | vrtigo | every packet parses, context fields right |
 | SoapyVITA49 | dump: class ID, every context field right; version packet "context did not decode"; `readStream`: samples exact, time from UTC |
-| gr-difi | 1424 of 1424 samples, timestamps right, version packet recognised and ignored; **components byte-swapped** (host-order reading, the same limitation as above). `difi.pack_data(..., big_endian=False)` writes the order it expects |
+| gr-difi | 1424 of 1424 samples, timestamps right, version packet recognised and ignored; **components byte-swapped** (host-order reading, the same limitation as above) |
 
 ## Tool limitations found (not followed by this package)
 
 - gr-difi reads 16-bit sample components in host byte order (memcpy, little-endian on x86) and does not normalise;
-  DIFI's own checker and VITA read them big-endian. `difi.pack_data(big_endian=False)` exists for a gr-difi receiver
-  and says nothing in the packet; prefer fixing the receiver.
+  DIFI's own checker and VITA read them big-endian. This package writes big-endian only; a gr-difi receiver needs the
+  fix on its side.
 - DIFI-Certification raises an exception on a well-formed non-DIFI context packet instead of reporting it
   noncompliant. Its context construct reads the reference level from [31:16] of its word and the gain stages in the
   reverse order (marked TODO in its source); libvrt, Wireshark, gr-difi and this package use [15:0] (VITA's layout).
@@ -82,8 +82,6 @@ Version + context + 4 data packets, sc16 and sc12, TSI 1:
 
 ## This package's own departures
 
-- `PFMT_LE` (bit 12 of the payload format) is a reserved bit used for little-endian components, off by default;
-  libvrt refuses it, SoapySDR byte-swaps (it warns and has a `data_endian=little` argument).
 - `codec.parse` refuses anything `VrtStream` does not send (class ID, other TSI/TSF, fields it does not decode), on
   purpose; `read.read` is the tolerant reader for packets from other sources. It decodes the DIFI-Certification
   example captures (8-bit and 12-bit, data + context + version), the plain packets and the DIFI packets.

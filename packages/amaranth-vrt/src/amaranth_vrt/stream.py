@@ -76,10 +76,6 @@ SB = 28                      # payload sum bits: 2047 * 2 * 65535 < 2**28
 CTX_WORDS = V.CTX_FIELD_WORDS                                   # words after the VRT header of a context packet
 
 
-def _swap16(v):
-    return Cat(v[8:16], v[0:8])
-
-
 def _halves(v, nbits):
     """The 16-bit big-endian words of a big-endian field held as an integer value: its natural 16-bit slices."""
     return [v[i:i + 16] for i in range(0, nbits, 16)]
@@ -204,14 +200,12 @@ class VrtStream(Elaboratable):
 
     Build parameters: data_depth, meta_depth, n_src (sources, at most 4), kmax (packets per batch), max_samples (chunk
     bound, < 2048), default_samples, ctx_period (fast clocks between periodic contexts), idle_clocks (sync clocks a
-    part-filled batch waits for more entries), big_endian (payload component order; False sets the PFMT_LE bit),
-    utc, sc12, framing (a Framing; default: bare packets)."""
+    part-filled batch waits for more entries), utc, sc12, framing (a Framing; default: bare packets)."""
 
     def __init__(self, data_depth=16384, meta_depth=64, n_src=2, kmax=16, max_samples=358, default_samples=None,
-                 ctx_period=120_000_000, idle_clocks=4000, big_endian=True, utc=False, sc12=False, framing=None):
+                 ctx_period=120_000_000, idle_clocks=4000, utc=False, sc12=False, framing=None):
         default_samples = max_samples if default_samples is None else default_samples
         assert 1 <= default_samples <= max_samples < 1 << CB
-        assert not sc12 or big_endian, "sc12 is big-endian only (VITA's bit order)"
         assert 1 <= n_src <= 4
         self.sc12 = sc12
         self.framing = Framing() if framing is None else framing
@@ -219,7 +213,6 @@ class VrtStream(Elaboratable):
         self.max_samples, self.default_samples, self.ctx_period = max_samples, default_samples, ctx_period
         self.framing.check(self)
         self.idle_clocks = idle_clocks
-        self.big_endian = big_endian
         self.utc = utc
         # fast domain
         self.src_i = [Signal(signed(16), name=f"src{k}_i") for k in range(n_src)]
@@ -312,12 +305,9 @@ class VrtStream(Elaboratable):
         retune = Signal()
         room = Signal()
         m.d.comb += room.eq((dfifo.w_level <= room_thr) & (meta.w_level < MD - 1))
-        # payload in the network byte view: big-endian components are summed as they are, little-endian swapped
+        # payload in the network byte view: the big-endian components are summed as they are
         pi = Signal(16); pq = Signal(16)
-        if self.big_endian:
-            m.d.comb += [pi.eq(si), pq.eq(sq)]
-        else:
-            m.d.comb += [pi.eq(_swap16(si.as_unsigned())), pq.eq(_swap16(sq.as_unsigned()))]
+        m.d.comb += [pi.eq(si), pq.eq(sq)]
         last_s = Signal()
         m.d.comb += last_s.eq((n + 1 >= effc) | (~self.cont & (left == 1)))   # >=: a smaller cap mid-chunk closes it
 
@@ -510,12 +500,12 @@ class VrtStream(Elaboratable):
         else:
             m.d.comb += a_U.eq(LO + Mux(a_kind, V.CTX_PAYLOAD_BYTES, V.HDR_BYTES + (a_n << 2)))
             m.d.comb += a_hdr.eq(vrt_hdr(a_kind, a_cnt, a_n, a_u if self.utc else None))
-        w1, w2 = V.payload_format(self.big_endian)
+        w1, w2 = V.payload_format()
         cif_ch = (V.CIF0 | V.CIF_CHANGE) >> 16
         cif_lo = V.CIF0 & 0xFFFF
         fmt_sum = (w1 >> 16) + (w1 & 0xFFFF) + (w2 >> 16) + (w2 & 0xFFFF) + cif_lo + (V.CIF0 >> 16)
         if self.sc12:
-            w1_12, w2_12 = V.payload_format(True, sc12=True)
+            w1_12, w2_12 = V.payload_format(sc12=True)
             fmt_sum12 = (w1_12 >> 16) + (w1_12 & 0xFFFF) + (w2_12 >> 16) + (w2_12 & 0xFFFF) + cif_lo + (V.CIF0 >> 16)
             fmt_sum = Mux(a_f12, fmt_sum12, fmt_sum)
         a_chg_e = Signal()                               # change indicator: requested, or the RF still unknown (0)
@@ -584,7 +574,7 @@ class VrtStream(Elaboratable):
         hw = [Cat(*[C(x, 8) if isinstance(x, int) else x for x in b[i:i + 4]]) for i in range(0, len(b), 4)]
 
         dw = dfifo.r_data
-        pay = Cat(dw[8:16], dw[0:8], dw[24:32], dw[16:24]) if self.big_endian else dw
+        pay = Cat(dw[8:16], dw[0:8], dw[24:32], dw[16:24])         # big-endian components on the wire
 
         m.d.comb += [meta.r_en.eq(0), dfifo.r_en.eq(0)]
         if self.sc12:
