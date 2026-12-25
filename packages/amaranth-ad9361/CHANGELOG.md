@@ -20,6 +20,12 @@ First release.
   `IqGuard` (a streamed transmit path's watchdog: length, starvation and duty limits, no off switch) and `HostWdt`
   (a latched host-liveness watchdog) with `hostwdt_units()`; behaviour, guarantees and limits in docs/TX.md;
   golden netlists of `IqGuard` and `HostWdt` 0.1.0 (small parameters) with bounded equivalence checks.
+- `amaranth_ad9361.spi.SpiMaster`: batched SPI for the AD9361 register port (the chip's own launch/sample edges) and a
+  mode-0 device on a second select, tagged messages with one reply each, a snoop tap of completed AD9361 ops and an
+  optional background poll of a register between host messages; `spi_write`/`spi_read`/`spi_wait` op builders.
+  Behaviour in docs/CONTROL.md section 1.
+- `amaranth_ad9361.gpio.GpioAtr`: ATR control of two chains' front-end GPIO with kill, swap and an optional transmit
+  permit that keeps the amplifier enable bits off outside permitted transmit states; docs/CONTROL.md section 2.
 - Fixed before release: the loop checker's chain-B guard rejected the word 0xFFFFFF, which the PRBS passes once per
   period, so about one verify in six reported a false chain-B error on hardware. It now rejects 0, the stuck word, as
   chain A does. Regression test `test_loopback_checker_all_ones_word_is_not_an_error`.

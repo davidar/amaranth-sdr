@@ -16,6 +16,11 @@ Beside the data port, `amaranth_ad9361.tx` has three transmit-side blocks that w
 path's over-long or starved bursts and caps its duty) and `HostWdt` (a latched host-liveness watchdog). See
 "Transmit-side blocks" below.
 
+On the control side, `amaranth_ad9361.spi.SpiMaster` (a batched SPI master for the chip's register port, with a snoop
+tap of completed writes and a background poll) and `amaranth_ad9361.gpio.GpioAtr` (automatic transmit/receive control
+of the front-end GPIO, with a transmit permit) let gateware share the chip with the host. See "Control-side blocks"
+below.
+
 | Module | Block | What it does |
 |---|---|---|
 | `amaranth_ad9361.cmos` | `Ad9361Cmos` | `amaranth.lib.wiring.Component`: pad inputs, transmit pads as `IOPort`s, receive and transmit sample streams in a `radio` clock domain it drives, pin-guard controls and readbacks |
@@ -28,6 +33,8 @@ path's over-long or starved bursts and caps its duty) and `HostWdt` (a latched h
 | `amaranth_ad9361.tx` | `TxRate` | A transmit sample stream at one of several host rates, interpolated to one DAC sample per radio clock, with a keying tail (needs amaranth-dsp) |
 | | `IqGuard` | Watchdog and duty ceiling for a streamed transmit path: cuts long key-downs and starved bursts |
 | | `HostWdt` | Host-liveness watchdog: trips after a silent interval, latched until re-armed |
+| `amaranth_ad9361.spi` | `SpiMaster` | Batched SPI to the AD9361 (and a mode-0 device on a second select): tagged messages, one reply each, a snoop tap of completed writes, a background register poll |
+| `amaranth_ad9361.gpio` | `GpioAtr` | Front-end GPIO of two chains from ATR state registers, with an optional transmit permit on the amplifier enables |
 
 The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
 interface from the AD9361 documentation and an internal behavioural specification, summarised in
@@ -194,8 +201,32 @@ m.d.comb += [rate.tx_i.eq(player.i), rate.tx_q.eq(player.q), rate.tx_stb.eq(play
 IqGuard and HostWdt are safety nets, not proofs of safe transmission: they only raise a signal, and each transmit
 path must be gated by it. docs/TX.md states exactly what each one guarantees and what it does not.
 
+## Control-side blocks
+
+[docs/CONTROL.md](docs/CONTROL.md) describes them in full.
+
+- `SpiMaster(op_depth=1024, max_results=31, clocks_per_us=100, snoop=False, poll=False, poll_div_min=9,
+  poll_regs=(0x287, 0x247), reply_type=0)`: ops in (`op_valid`, `op_data`, `op_last`, `op_tag`; build them with
+  `spi_write`, `spi_read`, `spi_wait`), pins `sclk`, `mosi`, `miso`, `sen[1:0]`, divider `div`; the reply by index
+  (`r_valid`, `r_idx`, `r_data`, `r_done`). The AD9361 is driven on its own edges (launch at the rising edge, sample
+  at the falling edge, UG-570); select 1 gets SPI mode 0. `snoop=True` adds `wr_stb`/`wr_word` (each completed
+  AD9361 op) and `busy_wr`/`cur_word`; `poll=True` adds a one-byte read slipped in between host messages
+  (`poll_req`/`poll_urg`/`poll_rx` in, `poll_done`/`poll_data` out) that moves no host-visible state.
+- `GpioAtr(permit=False, tx_en_mask=None)`: `fe0`/`fe1` from `idle`/`rx`/`tx`/`fdx`/`manual` and `ctl`
+  (`ATR_HOLD`, `ATR_RX_ON`, `ATR_MANUAL_ON`, `ATR_FROM_PHY`, `ATR_FROM_TXIQ`), the two sources' activity, `swap` and
+  `kill`; with `permit=True` the `tx_en_mask` bits stay off unless a permitted transmit state is selected.
+
+```python
+from amaranth_ad9361.spi import SpiMaster, spi_write, spi_read
+
+m.submodules.spi = spi = SpiMaster(snoop=True)
+m.d.comb += [spi.div.eq(49), pads.sclk.eq(spi.sclk), pads.mosi.eq(spi.mosi), spi.miso.eq(pads.miso),
+             pads.cs_n.eq(spi.sen[0])]
+# a message: spi_write(0x10C, 40), spi_read(0x037) with one tag; the reply carries the read byte in word 1
+```
+
 ## Not included
 
-SPI and chip initialisation (use ADI's no-OS driver or similar), IDELAY-based alignment and PRBS checkers in CMOS
+Chip initialisation (use ADI's no-OS driver or similar), IDELAY-based alignment and PRBS checkers in CMOS
 mode, the AD9361's TDD/ENSM control pins, and non-Xilinx primitives. See docs/VERIFICATION.md for what has been
 checked.

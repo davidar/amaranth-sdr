@@ -96,3 +96,14 @@ list of checks, the hardware record and what is not covered are in docs/TX.md se
 |---|---|---|
 | unit tests of `HostWdt`, `IqGuard`, `TxRate` and `hostwdt_units` | `tests/test_tx.py` | Python, Amaranth (amaranth-dsp for `TxRate`) |
 | bounded equivalence of `IqGuard` and `HostWdt` against their 0.1.0 goldens, plus negative controls | `tests/test_equiv_tx.py`, `tests/equiv.sh` | Yosys |
+
+## Control-side blocks (`amaranth_ad9361.spi`, `.gpio`, `.rxgain`, `.loseq`)
+
+Simulation only in this package (Amaranth's simulator), against SPI models of the AD9361 (falling-edge sampler,
+rising-edge launcher, UG-570) and of a mode-0 device; behaviour as docs/CONTROL.md states it. The blocks have run on
+hardware inside a larger design since December 2026; that design's tests are not part of this package.
+
+| check | where | needs |
+|---|---|---|
+| `SpiMaster`: writes, reads, reply format, wait ops, message order, mode-0 edges, the snoop, the poll (placement, no host-visible effect, the divider floor) | `tests/test_spi.py` | Python, Amaranth |
+| `GpioAtr`: every combination of control bits, sources, kill, swap and permits against a model | `tests/test_gpio.py` | Python, Amaranth |
