@@ -17,6 +17,7 @@ bit for bit.
 | `amaranth_dsp.channelbank` | `ChannelBank` | One channeliser bank (`Pfb` + `Fft` + scale + demultiplexer): a shared i/q bus and one strobe per bin, ready for one receiver per bin |
 | `amaranth_dsp.fold` | `BinState`, `TagDecoder` | Folding: one pipelined datapath serving every bin of a bank in turn, per-bin state in RAM, tagged events back to per-slot strobes |
 | `amaranth_dsp.foldsim` | | Verification harness for a folded block: N one-channel references and the fold on one bank bus, event streams compared per bin |
+| `amaranth_dsp.slotcount` | `SlotCounters` | Per-slot event counters (acquisitions, good frames, ...) for a bank of receivers: one LUT RAM word per slot, events as per-slot pulses or tags, counts read from a round-robin write-back stream |
 | `amaranth_dsp.bandpower` | `BankPower`, `BandMon` | Per-bin power accumulators and an ADC rail counter, reported as tagged 32-bit words |
 | `amaranth_dsp.logenc` | `log_encode` | 8-bit log code, 8 codes per octave of power (Amaranth and numpy versions); defined in [`spec/LogEncode.md`](spec/LogEncode.md) (literate Cryptol), against which it is formally proved |
 | `amaranth_dsp.nco` | `NcoMix` | Complex multiply by a 32-bit-phase NCO (TunableDdc's quarter-wave table), mixer or derotator, loadable start phase |
@@ -190,6 +191,19 @@ per clock and keeps what a one-channel receiver holds in registers in RAM, one e
 `amaranth_ble.fold.BleRxBank` is built this way; `tests/test_fold.py` here shows the pattern on a toy receiver.
 `amaranth_zigbee.mac.FrameParseBank` uses `SlotState`.
 
+#### `SlotCounters(n, kinds=("acq", "good"), width=16)`
+
+One `width`-bit counter per slot (n >= 2) and kind, all of a slot's counters in one LUT RAM word. Events arrive as
+per-slot vectors `ev[kind]` (attribute `<kind>`, n bits, any number of slots per clock) or tagged, `t_slot` with a
+strobe `t_ev[kind]` (attribute `t_<kind>`; one slot per clock), the way a folded receiver bank reports them. Each
+event toggles a flop per slot and kind; a scanner visits one slot per clock, reads its word and writes it back the
+next clock with one added wherever the toggle differs from a stored seen bit. So one adder per kind serves all slots,
+and events of one kind on one slot must be at least n clocks apart (a receiver's acquisition or frame is far longer).
+`wb_slot` and `wb_count[kind]` are the slot written back in this clock and its counts: a reader waits up to n clocks
+for the slot it wants. Counts wrap at 2^width. RAM, toggles and scanner are reset-less, so a domain reset neither
+clears nor adds a count. Yosys 0.72 (`synth_xilinx -family xc7`) for 40 slots and two 16-bit kinds: ~134 LUT +
+12 RAM64M, 128 FF.
+
 #### `log_encode(v)` / `log_encode_np(v)`
 
 The code defined in [`spec/LogEncode.md`](spec/LogEncode.md), as an Amaranth expression and as a Python function.
@@ -313,7 +327,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 135 tests, about 90 s
+python -m pytest -q        # from this directory, no install needed: 142 tests, about 90 s
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or

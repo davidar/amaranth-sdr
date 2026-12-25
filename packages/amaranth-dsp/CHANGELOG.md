@@ -31,6 +31,9 @@ First release, split out of a private SDR project.
   (several named ports, each holding only its fields), per-lane writes, and a per-slot clear that matches a
   ResetInserter on the one-channel block clock for clock.
   `foldsim`: the matching verification harness (bank bus, schedule-exact playback, per-bin event comparison).
+- `SlotCounters` (`slotcount`): per-slot event counters for a bank of receivers (acquisitions, good frames, any
+  kinds): one LUT RAM word per slot, toggle flops and a one-slot-per-clock scanner with one adder per kind, vector or
+  tagged events, counts read from the scanner's write-back stream; reset-less, wrapping; 7 tests.
 - `log_encode`: 8-codes-per-octave log encoding.
 - `NcoMix`: complex multiply by a numerically controlled oscillator (TunableDdc's 32-bit accumulator and
   quarter-wave table); mixer (e^-j) or derotator (e^+j), start phase loadable per burst, floor or rounded output,
