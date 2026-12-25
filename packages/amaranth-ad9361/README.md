@@ -19,7 +19,8 @@ path's over-long or starved bursts and caps its duty) and `HostWdt` (a latched h
 On the control side, `amaranth_ad9361.spi.SpiMaster` (a batched SPI master for the chip's register port, with a snoop
 tap of completed writes and a background poll) and `amaranth_ad9361.gpio.GpioAtr` (automatic transmit/receive control
 of the front-end GPIO, with a transmit permit) let gateware share the chip with the host; `amaranth_ad9361.rxgain`
-recovers the receive gain the host set from the SPI traffic. See "Control-side blocks"
+recovers the receive gain the host set from the SPI traffic, and `amaranth_ad9361.loseq.LoSeq` recalls fast-lock
+profiles (LO moves) from gateware between the host's SPI messages. See "Control-side blocks"
 below.
 
 | Module | Block | What it does |
@@ -37,6 +38,7 @@ below.
 | `amaranth_ad9361.spi` | `SpiMaster` | Batched SPI to the AD9361 (and a mode-0 device on a second select): tagged messages, one reply each, a snoop tap of completed writes, a background register poll |
 | `amaranth_ad9361.gpio` | `GpioAtr` | Front-end GPIO of two chains from ATR state registers, with an optional transmit permit on the amplifier enables |
 | `amaranth_ad9361.rxgain` | `RxGainPath` | The manual gain index the host last wrote to a receiver (with an AGC/reset-aware valid bit), from the SPI snoop, in another clock domain (`RxGainSnoop` + `GainXfer`) |
+| `amaranth_ad9361.loseq` | `LoSeq` | Fast-lock profile recalls (RX/TX LO and RX port) inserted between host SPI messages, with a gate output, dwell, timed starts, epoch counting and event words |
 
 The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
 interface from the AD9361 documentation and an internal behavioural specification, summarised in
@@ -221,6 +223,13 @@ path must be gated by it. docs/TX.md states exactly what each one guarantees and
   `{valid, index[6:0]}` in `o_domain` (and `value_sync`). Single-byte writes of the receiver's gain register (0x10C
   Rx2, 0x109 Rx1) set the index; an AGC mode in 0x0FA makes it invalid until manual again; a soft or pin reset clears
   it. `GainXfer(width, i_domain, o_domain)` is the toggle-handshake word crossing it uses.
+- `LoSeq(home_mhz, opcodes=None, src=48, gate_lead=16, settle_log2=14, timeout_log2=24, dwell_unit_log2=16,
+  skid_depth=8, ev_depth=16, timed_depth=4, min_lead=2, epoch_tags=True, shift_range=None)`: sits in the op stream
+  in front of `SpiMaster` (and in its reply path) and, on a GO command, writes 0x25A/0x29A (fast-lock recall) and
+  0x004 (RX port) as one message of its own when no host message is part-way in; `gate` is up from `gate_lead` clocks
+  before the first op until 2^`settle_log2` clocks after the reply. Wire `gate` into every transmit path: the block
+  only provides it. Commands (`go_word`, `at_word`, `freq_word`), status registers, event words and limits are in
+  docs/CONTROL.md section 4.
 
 ```python
 from amaranth_ad9361.spi import SpiMaster, spi_write, spi_read

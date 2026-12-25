@@ -108,3 +108,7 @@ hardware inside a larger design since December 2026; that design's tests are not
 | `SpiMaster`: writes, reads, reply format, wait ops, message order, mode-0 edges, the snoop, the poll (placement, no host-visible effect, the divider floor) | `tests/test_spi.py` | Python, Amaranth |
 | `GpioAtr`: every combination of control bits, sources, kill, swap and permits against a model | `tests/test_gpio.py` | Python, Amaranth |
 | `RxGainSnoop`/`GainXfer`/`RxGainPath`: the snoop rules on raw op words, both receivers, the crossing between unrelated clocks (no value the sender did not hold), the path fed by a real `SpiMaster` | `tests/test_rxgain.py` | Python, Amaranth |
+| `LoSeq` with a real `SpiMaster` and an AD9361 SPI model: gate lead and settle, op order and port bits, events and epochs, every refusal, reply timeout fault, a racing host message kept whole, watchdog, chip reset, foreign write, the FREQ table and shift range, timed starts and their refusals, `epoch_tags=False` | `tests/test_loseq.py` | Python, Amaranth |
+
+`LoSeq`'s gate is only an output: a design that uses it to hold off transmitters should prove that composition in its
+own terms (the block's tests check the gate's timing, not what is wired to it).

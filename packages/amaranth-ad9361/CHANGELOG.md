@@ -29,6 +29,11 @@ First release.
 - `amaranth_ad9361.rxgain`: `RxGainSnoop` (a receiver's manual gain index from `SpiMaster`'s snoop, valid only while
   the receiver is in manual gain mode, cleared by soft and pin resets), `GainXfer` (toggle-handshake word crossing,
   self-recovering after either side's reset) and `RxGainPath` (both); docs/CONTROL.md section 3.
+- `amaranth_ad9361.loseq.LoSeq`: fast-lock LO sequencer: recalls RX/TX fast-lock profiles and sets the RX port as
+  its own SPI message between host messages (skid FIFO, reply interception, timeout fault), raises `gate` around each
+  move, goes home on a dwell, a command or a watchdog trip, hands the LO back on a foreign write, counts epochs, keeps
+  a timed-start queue and a per-profile MHz table (`rx_mhz`, the BLE-step shift `lo_ble`), and emits GO/DONE event
+  words. Opcodes, event source, timings and depths are parameters; docs/CONTROL.md section 4.
 - Fixed before release: the loop checker's chain-B guard rejected the word 0xFFFFFF, which the PRBS passes once per
   period, so about one verify in six reported a false chain-B error on hardware. It now rejects 0, the stuck word, as
   chain A does. Regression test `test_loopback_checker_all_ones_word_is_not_an_error`.

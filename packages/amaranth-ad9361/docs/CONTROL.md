@@ -9,6 +9,7 @@ and other gateware can share the chip without stepping on each other.
 | `SpiMaster` | `amaranth_ad9361.spi` | `sync` (a bus clock independent of the radio) | Batched SPI: tagged messages of ops in, one reply per message out; a snoop tap of completed writes; an optional background poll |
 | `GpioAtr` | `amaranth_ad9361.gpio` | `sync` | The two chains' front-end bytes from ATR state registers, with an optional transmit permit |
 | `RxGainSnoop`, `GainXfer`, `RxGainPath` | `amaranth_ad9361.rxgain` | `sync` in, any domain out | The receive gain index the host last wrote, recovered from the SPI snoop and carried to another clock domain |
+| `LoSeq` | `amaranth_ad9361.loseq` | `sync` | Fast-lock LO moves in gateware between the host's SPI messages, with a gate for everything that must not transmit while a synthesiser moves |
 
 All are plain `Elaboratable`s whose ports are attributes; the docstrings list every port. Parameters default to the
 values of the first board the blocks ran on (an AD9361 at 60 MS/s with a 100 MHz bus clock).
@@ -125,3 +126,97 @@ whole. `amaranth.lib.cdc` has no word crossing of this kind; it lives here becau
 `RxGainPath(o_domain, rx)`: both, `value_sync` in "sync" and `value` in `o_domain`.
 
 Cost (Yosys `synth_xilinx`, one path): 15 LUT, 32 FF.
+
+## 4. LoSeq: the fast-lock LO sequencer
+
+The AD9361 keeps 8 RX and 8 TX fast-lock profiles (UG-570, "Fast Lock Profiles"): synthesiser words with their VCO
+calibration results. Once the host has stored them and entered fast-lock mode (no-OS `ad9361_fastlock_store` /
+`_recall`), a profile is recalled by one SPI write of the setup register (0x25A RX, 0x29A TX: `[7:5]` profile, D0
+enable, D1 pin select). `LoSeq` makes those moves in gateware, between the host's SPI messages, with a gate around
+each move that the design wires to everything that must not transmit while a synthesiser moves.
+
+### Wiring
+
+The host's SPI op stream goes through `LoSeq` (`h_*` in, `op_*` out to `SpiMaster.op_*`); `SpiMaster`'s reply side
+goes through it too (`s_r_*` from the master, `a_r_*` to whatever reads replies for the host); `wr_stb`/`wr_word` take
+the master's snoop. `LoSeq` inserts its own message only when no host message is part-way in (a small skid FIFO holds
+host ops that arrive meanwhile), takes the reply to it, and passes every other reply through unchanged.
+
+### Commands
+
+Command words are `{opcode[31:24], argument[23:0]}` (`opcodes`, default `OPCODES` = 0x50-0x54):
+
+| command | argument |
+|---|---|
+| GO | `[23:21]` RX profile, `[20]` RX recall, `[19:17]` TX profile, `[16]` TX recall, `[15:14]` RX port (0 keep, 1 B, 2 C, 3 A), `[13]` hold while away, `[12:0]` dwell in units of 2^`dwell_unit_log2` clocks (0 = stay) |
+| HOME | the same row (`[23:13]`): sets what home is (no move) |
+| CTL | `[0]` clear a fault, `[1]` cancel the dwell, `[2]` go home, `[3]` flush the timed queue |
+| AT | `[23:0]` a sample time: the next GO is queued (`timed_depth` deep) and starts when `time24` passes it |
+| FREQ | `[23:21]` RX profile, `[20]` valid, `[13]` not a whole MHz, `[12:0]` the profile's RX LO in MHz |
+
+`go_word`, `at_word` and `freq_word` build them. AT and FREQ exist only with `epoch_tags=True`.
+
+### A move
+
+1. `gate` rises (the move is accepted only if: not busy, no fault, fast-lock mode entered for each recalled
+   direction, 0x004 known when the port changes, something to do, a home row for a move home; else it is refused,
+   counted, and nothing changes).
+2. `gate_lead` clocks later the ops enter the master's queue: 0x25A, 0x29A, then 0x004 (the RX port bits; the TX port
+   bit D6 kept from the host's last write), in that order, as one message.
+3. The reply comes back to `LoSeq` (never to the host). A reply that says an op was dropped, or no reply within
+   2^`timeout_log2` clocks, latches a fault with `gate` up until CTL `[0]`.
+4. 2^`settle_log2` clocks of settling, then `gate` drops, `epoch` counts up, `lo_change` pulses, `band_bits` follow
+   the port (`[0]` A, `[1]` B, `[2]` C, with `band_ovr`), and a dwell starts if one was given.
+
+Home moves come from CTL `[2]`, a dwell's end, or `wdt_tripped` (once per trip). A write of 0x004, 0x25A or 0x29A that
+is not the sequencer's own (the snoop sees it outside its message) hands the LO back to the host: at home, dwell off,
+`rx_mhz` home. `resetb` low aborts a move and returns to the power-up state (no home row, shadows unknown, FREQ table
+forgotten).
+
+`away_hold` is high away from home on a row with the hold bit, unless `slots_ok` is high and `lo_ble` is valid: a
+design whose receivers follow the window (`lo_ble`) can keep running away from home.
+
+### The window: rx_mhz and lo_ble (epoch_tags)
+
+`rx_mhz` is the epoch's RX LO: `home_mhz` at home, the FREQ entry of the recalled RX profile after a move (0 when the
+profile has none), unchanged by a TX-only move. `lo_ble` = `[6:0]` the shift from home in 2 MHz steps (signed: BLE
+channel spacing), `[7]` valid when the LO is a whole, even number of MHz from home and the shift lies in
+`shift_range`; at home it is 0x80.
+
+### Event words
+
+`{src[31:26], kind[25:24], payload[23:0]}` through `ev_word` / `ev_valid` / `ev_ready`:
+
+| kind | payload |
+|---|---|
+| 3 | the sample time (`time24`) of the event that follows |
+| 1 GO | `[23:16]` the epoch the move will have, `[15:5]` the row, `[4:0]` cause (`CAUSE_*`: host, dwell, watchdog, ctl, timed) |
+| 2 DONE | `[23:16]` epoch, `[15:13]` result (`RES_*`: ok, refused, timeout, SPI overflow, abort), `[12:0]` gate time in 2^`DUR_UNIT_LOG2` clocks, saturating |
+| 2 LO | result `RES_LO`, right after every ok DONE (no time word): `[23:16]` epoch, `[12:0]` the epoch's RX LO in MHz (0 unknown) |
+
+### Registers
+
+| port | fields |
+|---|---|
+| `stat` | `[0]` gate, `[1]` moving, `[2]` fault, `[3]` at home, `[4]` away_hold, `[5]` home set, `[6]` dwell running, `[7]` band override, `[10:8]` RX profile, `[11]` RX fast lock ready, `[14:12]` TX profile, `[15]` TX ready, `[16]` 0x004 known, `[19:17]` state (idle, lead, push, reply, settle, fault), `[23:20]` last refusal / fault code (`WHY_*`), `[31:24]` epoch |
+| `cnt` | `[15:0]` moves, `[23:16]` refused (saturating), `[31:24]` faults |
+| `tim` | the last move's gate time in clocks |
+| `aux` | `[12:0]` dwell left (units), `[15:13]` timed GOs queued, `[27:16]` host messages pending, `[31:28]` skid drops |
+| `freq` | `[12:0]` rx_mhz, `[13]` not a whole MHz, `[14]` lo_ble valid, `[21:15]` shift, `[22]` an AT waits for its GO, `[31:24]` FREQ valid per RX profile (0 without epoch_tags) |
+
+`decode_stat` and `decode_row` decode them.
+
+### What the gate does not do
+
+`gate` is an output. Transmit safety comes from wiring it into whatever keys a transmitter (a permit, the front end,
+the DAC), and a TX profile change still needs a fresh lock-detect read at the new LO before transmitting (the
+`SpiMaster` poll exists for that). The settle time is a design choice, not a measured relock time.
+
+### Cost
+
+Vivado 2026.1 on a Kintex-7 (default parameters, epoch_tags on, routed): 695 LUT (56 as LUTRAM for the two small
+FIFOs), 611 FF, 1 RAMB36. Yosys `synth_xilinx`: 650 LUT, 481 FF, 17 RAM32M.
+
+Prior art: the bladeRF 2.0 micro (same chip) retunes from its soft CPU with the same sequence: one 0x25A/0x29A write
+with profile << 5 | 1, then a 0x004 read-modify-write for the port, then its RF switches, timed by a sample-timestamp
+queue.
