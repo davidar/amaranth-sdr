@@ -1,4 +1,4 @@
-"""Unit tests for amaranth_zigbee.mac (FrameParse, SrcMatch, MacTx) and ZigbeeRx.energy.
+"""Unit tests for amaranth_zigbee.mac (AckFilter, FrameParse, SrcMatch, MacTx) and ZigbeeRx.energy.
 
 Frames are built field by field from 802.15.4-2006/-2015 (7.2 general MAC frame format, 7.2.2.6 / Table 7-2
 PAN ID compression, 9.4 auxiliary security header); the expected values come from the construction, and the
@@ -9,7 +9,7 @@ import pytest
 from amaranth.sim import Simulator
 
 from amaranth_zigbee import model as M
-from amaranth_zigbee.mac import (FrameParse, SrcMatch, MacTx, parse_header, result_payload, CMD_SRC_SHORT, CMD_SRC_EXT,
+from amaranth_zigbee.mac import (AckFilter, FrameParse, SrcMatch, MacTx, parse_header, result_payload, CMD_SRC_SHORT, CMD_SRC_EXT,
                   CMD_SRC_CLEAR, ST_ACKED, ST_NO_ACK, ST_CAF, ST_SENT)
 from amaranth_zigbee.rx import ZigbeeRx
 from amaranth_dsp.logenc import log_encode_np
@@ -513,3 +513,81 @@ def test_frame_parse_bank_matches_one_frame_parse_per_slot():
 
     sim = Simulator(m); sim.add_clock(1 / 120e6); sim.add_testbench(bench); sim.run()
     assert not mismatches, mismatches
+
+
+# ---- AckFilter ------------------------------------------------------------------------------------------------
+
+def run_ack_filter(frame, pan=0x1234, short=0xBEEF, ext=0x0011223344556677, crc_ok=1):
+    """Feed one frame (bytes 4 clocks apart) and read `ack` / `seq` in the clock of eof."""
+    dut = AckFilter()
+    sim = Simulator(dut)
+    sim.add_clock(1 / 120e6)
+    res = {}
+
+    async def bench(ctx):
+        ctx.set(dut.pan, pan); ctx.set(dut.short, short); ctx.set(dut.ext, ext); ctx.set(dut.enable, 1)
+        ctx.set(dut.sof, 1); await ctx.tick(); ctx.set(dut.sof, 0)
+        for b in frame:
+            await ctx.tick().repeat(3)
+            ctx.set(dut.data, b); ctx.set(dut.stb, 1); await ctx.tick(); ctx.set(dut.stb, 0)
+        await ctx.tick()
+        ctx.set(dut.eof, 1); ctx.set(dut.crc_ok, crc_ok)
+        res["ack"] = ctx.get(dut.ack); res["seq"] = ctx.get(dut.seq)
+        await ctx.tick()
+
+    sim.add_testbench(bench)
+    sim.run()
+    return res
+
+
+def ack_data_frame(seq, pan, dst, ar=True, ext=False):
+    """A 2006 data frame, PAN ID compression set, short source address."""
+    fcf = 0x0001 | (0x20 if ar else 0) | 0x0040 | ((3 if ext else 2) << 10) | (2 << 14)
+    d = dst.to_bytes(8 if ext else 2, "little")
+    return bytes([fcf & 0xFF, fcf >> 8, seq]) + pan.to_bytes(2, "little") + d + b"\x01\x00payload"
+
+
+def frame_v2(seq, dmode, smode, comp, seqsup=False, dpan=None, dst=b"", span=None, src=b"", ar=True):
+    """A frame-version-2 data frame laid out by the caller (Table 7-2)."""
+    fcf = 0x0001 | (0x20 if ar else 0) | (0x40 if comp else 0) | (0x100 if seqsup else 0) | (dmode << 10) | (2 << 12) | (smode << 14)
+    b = bytes([fcf & 0xFF, fcf >> 8]) + (b"" if seqsup else bytes([seq]))
+    b += (dpan.to_bytes(2, "little") if dpan is not None else b"") + dst
+    b += (span.to_bytes(2, "little") if span is not None else b"") + src
+    return b + b"payload"
+
+
+def test_ack_filter():
+    assert run_ack_filter(ack_data_frame(7, 0x1234, 0xBEEF)) == {"ack": 1, "seq": 7}
+    assert run_ack_filter(ack_data_frame(8, 0x1234, 0x0011223344556677, ext=True)) == {"ack": 1, "seq": 8}
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0xBEEF), crc_ok=0)["ack"] == 0
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0xBEEF, ar=False))["ack"] == 0
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0xBEEE))["ack"] == 0
+    assert run_ack_filter(ack_data_frame(9, 0x4321, 0xBEEF))["ack"] == 0
+    assert run_ack_filter(ack_data_frame(9, 0xFFFF, 0xBEEF))["ack"] == 1          # broadcast PAN, our address
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0xFFFF))["ack"] == 0          # broadcast address: no ACK
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0x0011223344556678, ext=True))["ack"] == 0
+    assert run_ack_filter(bytes([0x02, 0x00, 5]))["ack"] == 0                    # an ACK frame itself
+    assert run_ack_filter(ack_data_frame(9, 0x1234, 0xBEEF)[:6])["ack"] == 0     # cut inside the address
+
+
+def test_ack_filter_frame_version_2_layouts():
+    """Frame version 2: no destination PAN, and sequence number suppression, as Table 7-2 lays them out."""
+    ours = (0x0011223344556677).to_bytes(8, "little"); other = (0x0011223344556678).to_bytes(8, "little")
+    peer = bytes(range(8)); short = (0xBEEF).to_bytes(2, "little")
+    # both extended, PAN ID compression: no PAN at all; destination at byte 3
+    assert run_ack_filter(frame_v2(4, 3, 3, 1, dst=ours, src=peer)) == {"ack": 1, "seq": 4}
+    assert run_ack_filter(frame_v2(4, 3, 3, 1, dst=other, src=peer))["ack"] == 0
+    # both extended, no compression: destination PAN only
+    assert run_ack_filter(frame_v2(5, 3, 3, 0, dpan=0x1234, dst=ours, src=peer))["ack"] == 1
+    assert run_ack_filter(frame_v2(5, 3, 3, 0, dpan=0x4321, dst=ours, src=peer))["ack"] == 0
+    # short destination + extended source, compression: destination PAN present as in 2006
+    assert run_ack_filter(frame_v2(6, 2, 3, 1, dpan=0x1234, dst=short, src=peer)) == {"ack": 1, "seq": 6}
+    # destination only, compression set: no PAN
+    assert run_ack_filter(frame_v2(7, 2, 0, 1, dst=short)) == {"ack": 1, "seq": 7}
+    # sequence number suppressed: everything one byte earlier; seq reads 0
+    assert run_ack_filter(frame_v2(8, 2, 3, 1, seqsup=True, dpan=0x1234, dst=short, src=peer)) == {"ack": 1, "seq": 0}
+    assert run_ack_filter(frame_v2(8, 3, 3, 1, seqsup=True, dst=ours, src=peer))["ack"] == 1
+    assert run_ack_filter(frame_v2(8, 3, 3, 1, seqsup=True, dst=other, src=peer))["ack"] == 0
+    # FC bit 8 on a 2006 frame is reserved, not suppression: the 2006 layout still applies
+    f = bytearray(ack_data_frame(9, 0x1234, 0xBEEF)); f[1] |= 0x01
+    assert run_ack_filter(bytes(f)) == {"ack": 1, "seq": 9}

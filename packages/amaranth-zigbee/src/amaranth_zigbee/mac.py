@@ -1,7 +1,10 @@
 """802.15.4 lower MAC for a radio co-processor: CSMA-CA with CCA, ACK wait, frame pending by source match.
 
-Three blocks, meant to sit beside a bank of ZigbeeRx slots and one ZigbeeTx (see docs/MAC_NOTES.md for the design, timings and the host contract):
+Blocks meant to sit beside a bank of ZigbeeRx slots and one ZigbeeTx (see docs/MAC_NOTES.md for the design, timings and the host contract):
 
+- `AckFilter`, one per 802.15.4 slot: decides at the receiver's end of frame whether the frame asks us for an
+  acknowledgement (incoming frame filtering on the destination PAN and address, AR set, not an ACK itself) and
+  holds the sequence number to echo.
 - `FrameParse`, one per 802.15.4 slot, beside AckFilter: walks the MAC header of each received frame and
   holds frame type, frame-pending bit, sequence number, source address mode and address, and whether
   the frame is a Data Request command (id 0x04), including frames with an auxiliary security header.
@@ -254,6 +257,99 @@ class FrameParseBank(Elaboratable):
                 elif f == "src_mode": m.d.comb += out[f].eq(v.fc1[6:8])
                 elif f == "src": m.d.comb += out[f].eq(Cat(*(v[f"src{j}"] for j in range(8))))
                 else: m.d.comb += out[f].eq(v[f])
+        return m
+
+
+class AckFilter(wiring.Component):
+    """Watches one 802.15.4 receiver's bytes and decides whether we owe an acknowledgement.
+
+    `ack` (combinational, in the clock of `eof`) = crc_ok & enable & AR set & not an ACK frame & a destination
+    address present & destination PAN ours or broadcast (0xFFFF) & destination address ours (short `short` or
+    extended `ext`) & the frame long enough to hold it. IEEE 802.15.4-2024 6.6.2 (incoming frame filtering, and the
+    rule that valid frames with AR set and not broadcast are acknowledged); a frame to the broadcast short address
+    is not ours (`short` is never 0xFFFF on a device), so it is not acknowledged.
+
+    The layout follows the frame version (7.2.2.10): 2003/2006 frames always carry the sequence number and, with a
+    destination address, the destination PAN (bytes 3-4, address from 5); version 2 frames may suppress the sequence
+    number (Sequence Number Suppression, FC bit 8, 7.2.2.7) and drop the destination PAN as Table 7-2 (7.2.2.6) lays
+    it out: both addresses extended with PAN ID Compression set, or a destination address alone with compression set.
+    A frame without a destination PAN is taken as ours. FC bit 8 of a 2003/2006 frame is reserved and ignored.
+
+    `seq` holds the sequence number (byte 2) from that byte on, until the next frame; it is 0 for a frame whose
+    sequence number is suppressed (an Enh-Ack cannot echo one; a top level that builds Enh-Acks refuses such frames).
+    `ack_req` is the frame's AR bit. Addresses are integers as they read in the frame, little-endian (an EUI-64 as
+    normally printed). Bytes at least 2 clocks apart; `sof` restarts the walk.
+    """
+    sof: In(1); data: In(8); stb: In(1); eof: In(1); crc_ok: In(1)
+    pan: In(16); short: In(16); ext: In(64); enable: In(1)
+    ack: Out(1); seq: Out(8); ack_req: Out(1)
+
+    def elaborate(self, platform):
+        m = Module()
+        idx = Signal(5)
+        ar = Signal(); is_ack_frame = Signal(); mode = Signal(2)
+        comp = Signal(); seqsup = Signal(); ver = Signal(2); smode = Signal(2)
+        pan_b = Array([self.pan[0:8], self.pan[8:16]])
+        short_b = Array([self.short[0:8], self.short[8:16]])
+        ext_b = Array([self.ext[8 * k:8 * k + 8] for k in range(8)])
+        pan_bcast = Signal()
+
+        # Layout from the frame control field (registered at bytes 0-1, used from byte 2 on): sequence number present,
+        # destination PAN present (802.15.4-2015 Table 7-2 for version 2, the 2006 rule otherwise), their offsets
+        v2 = Signal(); seq_p = Signal(); dpan_p = Signal(); o_pan = Signal(5); o_addr = Signal(5)
+        dp, sp = mode[1], smode[1]
+        both_ext = (mode == 3) & (smode == 3)
+        m.d.comb += [
+            v2.eq(ver == 2),
+            seq_p.eq(~(v2 & seqsup)),
+            dpan_p.eq(Mux(v2, dp & Mux(sp, ~(both_ext & comp), ~comp), dp)),
+            o_pan.eq(2 + seq_p),
+            o_addr.eq(o_pan + Mux(dpan_p, 2, 0)),
+        ]
+        rel = Signal(5)
+        m.d.comb += rel.eq(idx - o_addr)
+
+        with m.If(self.sof):
+            m.d.sync += [idx.eq(0), pan_bcast.eq(1)]
+        with m.Elif(self.stb):
+            with m.If(idx != 31):
+                m.d.sync += idx.eq(idx + 1)
+            with m.Switch(idx):
+                with m.Case(0):
+                    m.d.sync += [ar.eq(self.data[5]), is_ack_frame.eq(self.data[0:3] == 2), comp.eq(self.data[6])]
+                with m.Case(1):
+                    m.d.sync += [mode.eq(self.data[2:4]), seqsup.eq(self.data[0]), ver.eq(self.data[4:6]),
+                                 smode.eq(self.data[6:8])]
+                with m.Default():
+                    pass
+            with m.If((idx == 1) & (self.data[4:6] == 2) & self.data[0]):
+                m.d.sync += self.seq.eq(0)                     # sequence number suppressed
+            with m.If((idx == 2) & seq_p):
+                m.d.sync += self.seq.eq(self.data)
+            with m.If(dpan_p & ((idx == o_pan) | (idx == o_pan + 1))):
+                m.d.sync += pan_bcast.eq(pan_bcast & (self.data == 0xFF))
+        # PAN comparison is kept separately so that broadcast can override it.
+        pan_ok = Signal(init=1)
+        with m.If(self.sof):
+            m.d.sync += pan_ok.eq(1)
+        with m.Elif(self.stb & (idx >= 2) & dpan_p & ((idx == o_pan) | (idx == o_pan + 1))):
+            with m.If(self.data != pan_b[(idx - o_pan)[0]]):
+                m.d.sync += pan_ok.eq(0)
+        addr_ok = Signal(init=1)
+        with m.If(self.sof):
+            m.d.sync += addr_ok.eq(1)
+        with m.Elif(self.stb & (idx >= 2) & (idx >= o_addr)):
+            with m.If((mode == 2) & (rel < 2) & (self.data != short_b[rel[0]])):
+                m.d.sync += addr_ok.eq(0)
+            with m.If((mode == 3) & (rel < 8) & (self.data != ext_b[rel[:3]])):
+                m.d.sync += addr_ok.eq(0)
+        long_enough = Signal()
+        m.d.comb += long_enough.eq((idx >= o_addr) & Mux(mode == 3, rel >= 8, rel >= 2))
+        m.d.comb += [
+            self.ack_req.eq(ar),
+            self.ack.eq(self.eof & self.crc_ok & self.enable & ar & ~is_ack_frame & mode[1]
+                        & (pan_ok | pan_bcast) & addr_ok & long_enough),
+        ]
         return m
 
 

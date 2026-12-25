@@ -18,9 +18,11 @@ First release, split out of a private SDR project.
 - `FrameParseBank`: FrameParse for every slot of a folded receiver bank on its tagged event stream, per-slot state in
   LUT RAM (`amaranth_dsp.fold.SlotState`), fields read through combinational ports by slot number; per slot and per
   clock the same as one FrameParse per slot, including a per-slot clear that stands for a ResetInserter.
+- `AckFilter`: the automatic-ACK decision for one receiver: incoming frame filtering on the destination PAN and
+  address (frame versions 0-2, Table 7-2, sequence number suppression), AR set, not an ACK; holds the sequence number.
 - `FrameParse`, `SrcMatch`, `MacTx`: MAC header parser, source match table for Frame Pending, CSMA-CA with CCA
   and the ACK wait.
-- numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 47 tests, 7 marked slow.
+- numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 51 tests, 7 marked slow.
 - Constants checked against the IEEE 802.15.4 symbol-to-chip table and the standard's worked FCS example.
 - `spec/Fcs.md`: the frame check sequence as a literate Cryptol specification; `crc16_byte` is formally proved
   against it.

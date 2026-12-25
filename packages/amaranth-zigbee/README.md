@@ -16,7 +16,8 @@ alias of `amaranth_zigbee` that warns once (`DeprecationWarning`); it is removed
 | `amaranth_zigbee.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
 | `amaranth_zigbee.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
 | `amaranth_zigbee.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
-| `amaranth_zigbee.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
+| `amaranth_zigbee.mac` | `AckFilter` | Decides at end of frame whether a received frame asks this device for an ACK (destination PAN and address, AR, frame versions 0-2) |
+| | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
 | | `FrameParseBank` | `FrameParse` for every slot of a folded receiver bank: one walker on the tagged event stream, per-slot state in LUT RAM, read ports by slot |
 | | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
 | | `MacTx` | Unslotted CSMA-CA with CCA, the ACK wait, one result word per transmitted frame |
@@ -35,7 +36,7 @@ PyPI. Depends on [amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI an
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-zigbee[test]"
-cd amaranth-zigbee && python -m pytest -q -m "not slow"     # 40 tests, several minutes
+cd amaranth-zigbee && python -m pytest -q -m "not slow"     # 44 tests, several minutes
 ```
 
 ```python
@@ -132,7 +133,12 @@ acquisition where another symbol would have won, `carrier` is up for those 48 vi
 
 Preamble and SFD are prepended. An underrun ends the frame cleanly but truncated.
 
-#### `FrameParse()`, `SrcMatch(n_short=8, n_ext=8)`, `MacTx(sym_clocks=1920)`
+#### `AckFilter()`, `FrameParse()`, `SrcMatch(n_short=8, n_ext=8)`, `MacTx(sym_clocks=1920)`
+
+`AckFilter` watches a receiver's `sof`/`data`/`stb`/`eof`/`crc_ok` and raises `ack` in the clock of `eof` when the
+frame passed its CRC, has AR set, is not an ACK, and its destination PAN (when present) is `pan` or 0xFFFF and its
+destination address is `short` or `ext`; `enable` gates it. It lays out frame versions 0, 1 and 2 (Table 7-2 PAN ID
+compression, sequence number suppression) and holds `seq` (0 when suppressed) and `ack_req` for the ACK builder.
 
 `FrameParse` watches a receiver's `sof`/`data`/`stb` and holds `ftype` (3), `fp`, `ar`, `seq` (8), `src_mode`
 (2), `src` (64) and `dreq` until the next frame. It handles frame versions 0, 1 and 2 (802.15.4-2015 Table 7-2
@@ -157,7 +163,7 @@ answers `req`/`mode`/`addr`/`dreq`/`pend_all` with `pending` two clocks later.
 
 Every MAC setting is a plain input port. The constants `CMD_PUSH3`, `CFG_*`, `MAC_CFG_DEFAULTS` and
 `SRC_TX_RESULT` in `mac.py` record how the design these blocks came from packed them into its host command words;
-the blocks do not use them. The top level that wires these together (receivers, address filter, automatic-ACK
+the blocks do not use them. The top level that wires these together (receivers, automatic-ACK
 timing, the TX buffer and TX state machine) is not part of this package; `docs/MAC_NOTES.md` has the full port
 tables and describes what that top level has to do.
 
@@ -202,7 +208,8 @@ receiver or signal generator.
 | `ZigbeeTx` | same | ~300 ALUT | 137 | 0 |
 | `ZigbeeRxBank(12)` | Yosys 0.72 `synth_xilinx -family xc7 -flatten` (classic `abc`) | ~1,413 + 89 RAM32M | 2,404 | 4 (+ 2 RAMB18) |
 | `ZigbeeRx`, for comparison | same | ~1,075 | 1,537 | 1 |
-| `FrameParse` | Yosys 0.72 `synth_xilinx -family xc7` | ~71 | 116 | 0 |
+| `AckFilter` | Yosys 0.72 `synth_xilinx -family xc7` | ~102 | 26 | 0 |
+| `FrameParse` | same | ~71 | 116 | 0 |
 | `FrameParseBank(11)`, three readers | same, classic `abc` | ~381 + 28 RAM32M | 11 | 0 |
 | `SrcMatch` | same | ~630 | 679 | 0 |
 | `MacTx` | same | ~175 | 110 | 0 |
@@ -216,14 +223,14 @@ Yosys estimates, not vendor reports; Yosys 0.72's default `abc9` mapping fails a
 
 - [`docs/PHY_NOTES.md`](docs/PHY_NOTES.md): receiver and modulator: structure, port notes, sensitivity tables,
   test coverage, timing fixes, resources, limitations.
-- [`docs/MAC_NOTES.md`](docs/MAC_NOTES.md): `FrameParse`, `SrcMatch`, `MacTx`: full port tables, CSMA-CA and CCA
+- [`docs/MAC_NOTES.md`](docs/MAC_NOTES.md): `AckFilter`, `FrameParse`, `SrcMatch`, `MacTx`: full port tables, CSMA-CA and CCA
   design, ACK wait, Frame Pending, timings, what the top level must provide, the Spinel/OpenThread mapping.
 
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 47 tests
-python -m pytest -q -m "not slow"   # 40 tests, several minutes
+python -m pytest -q                 # from this directory: 51 tests
+python -m pytest -q -m "not slow"   # 44 tests, several minutes
 ```
 
 The six `slow` tests (over 10 s each in Amaranth's simulator) run the receiver gateware against the model on

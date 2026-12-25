@@ -10,19 +10,43 @@ transmitter design and used on hardware as the radio of an OpenThread RCP that a
 CSMA-CA, the ACK wait and the result work on air.
 
 ## Files
-- `mac.py`: `FrameParse` (one per 802.15.4 receiver), `SrcMatch` (one), `MacTx` (one), module constants, and
+- `mac.py`: `AckFilter` and `FrameParse` (one each per 802.15.4 receiver), `FrameParseBank`, `SrcMatch` (one),
+  `MacTx` (one), module constants, and
   `parse_header`, the Python reference for FrameParse.
 - `rx.py`: `ZigbeeRx` has two outputs for the MAC, `energy` and `carrier` (below).
 - Tests: `tests/test_mac.py` (unit, ~30 s).
 
-Not in this package: the top level that wires these beside the receivers, an address filter, the automatic-ACK
-generator, the TX buffer and the TX state machine. The section "What the top level must provide" lists what it
+Not in this package: the top level that wires these beside the receivers, the automatic-ACK
+generator (its timing; `AckFilter` makes the decision), the TX buffer and the TX state machine. The section "What the top level must provide" lists what it
 has to do.
 
 ## Interfaces
 
 All ports are synchronous to one clock (120 MHz in the reference design; `MacTx(sym_clocks)` sets the symbol
 length in clocks). "Strobe" is a one-clock pulse.
+
+### `AckFilter()`
+| Port | Dir | Width | |
+|---|---|---|---|
+| `sof`, `data`, `stb` | in | 1, 8, 1 | from a `ZigbeeRx`: start of frame, PSDU bytes. Bytes at least 2 clocks apart |
+| `eof`, `crc_ok` | in | 1, 1 | the receiver's end of frame and CRC verdict |
+| `pan`, `short`, `ext` | in | 16, 16, 64 | this device's PAN ID, short and extended address (little-endian integers as read from a frame) |
+| `enable` | in | 1 | 0: never `ack` |
+| `ack` | out | 1 | combinational, in the clock of `eof`: acknowledge this frame |
+| `seq` | out | 8 | sequence number to echo, held until the next frame; 0 when the frame suppresses it |
+| `ack_req` | out | 1 | the frame's AR bit, from its first byte on |
+
+The decision is IEEE 802.15.4-2024 6.6.2 for a device that is not scanning and not the PAN coordinator: frame
+check sequence correct, destination PAN (when the frame carries one) equal to `pan` or the broadcast PAN 0xFFFF,
+destination address equal to `short` (mode 2) or `ext` (mode 3), AR set (7.2.2.5), and not an ACK frame; a frame
+with no destination address, or to the broadcast short address, is not acknowledged. Where the destination PAN
+and address sit follows the frame control field (7.2.2): for frame versions 0 and 1 the sequence number is always
+present and a destination address always comes with its PAN; for version 2 the Sequence Number Suppression bit
+(7.2.2.7) and Table 7-2 (7.2.2.6) decide, so a version-2 frame with both addresses extended and PAN ID Compression
+set, or with a destination address alone and compression set, carries no destination PAN and is taken as ours on
+the address alone. FC bit 8 of a version 0/1 frame is reserved and does not move the layout. A frame that ends
+before its destination address is complete is not acknowledged. Not checked: reserved frame types or versions,
+security, IEs (the address fields come before them), group or implicit broadcast addresses.
 
 ### `FrameParse()`
 | Port | Dir | Width | |
@@ -222,12 +246,14 @@ two Data Request polls through the down-converter and receiver and decoded the a
 | source match | `SPINEL_PROP_MAC_SRC_MATCH_ENABLED`, `..._SHORT_ADDRESSES`, `..._EXTENDED_ADDRESSES` (insert / remove / replace) | `CMD_SRC_SHORT` / `CMD_SRC_EXT` / `CMD_SRC_CLEAR`; "enabled = false" maps to `pend_all` = 1 |
 | acked with FP (rx metadata) | `mAckedWithFramePending` in the received frame's info | host recomputes (above) |
 | energy scan | `SPINEL_PROP_MAC_SCAN_*` with ED | `ZigbeeRx.energy`, given a read path to the host |
-| auto-ACK, PAN, short, ext | `SPINEL_PROP_MAC_15_4_PANID`, `_SADDR`, `_LADDR` | the top level's address filter |
+| auto-ACK, PAN, short, ext | `SPINEL_PROP_MAC_15_4_PANID`, `_SADDR`, `_LADDR` | `AckFilter` `pan`, `short`, `ext` |
 
 ## Tests
 | test | what | time |
 |---|---|---|
-| `tests/test_mac.py::test_parse_reference_on_known_frames` | parse_header against 17 frames built field by field (Thread poll, key id modes 0-3, no compression, v2 Table 7-2 cases, seq suppression, IEs, ACK, data) | <0.1 s |
+| `tests/test_mac.py::test_ack_filter` | AckFilter on 2006 frames: short/extended destination, CRC, AR, wrong address/PAN, broadcast PAN, broadcast address, an ACK frame, a frame cut inside the address | 0.1 s |
+| `::test_ack_filter_frame_version_2_layouts` | version-2 Table 7-2 layouts (no PAN, destination PAN only, destination alone), sequence number suppression, reserved FC bit 8 on a 2006 frame | 0.1 s |
+| `::test_parse_reference_on_known_frames` | parse_header against 17 frames built field by field (Thread poll, key id modes 0-3, no compression, v2 Table 7-2 cases, seq suppression, IEs, ACK, data) | <0.1 s |
 | `::test_frame_parse_gateware_on_known_frames` | the gateware on the same frames, also equal to parse_header | 0.1 s |
 | `::test_frame_parse_gateware_matches_reference_on_random_headers` | 150 random headers (half commands), gateware = reference | 0.6 s |
 | `::test_frame_parse_bank_matches_one_frame_parse_per_slot` | FrameParseBank(5) vs five FrameParse behind ResetInserters: random and known headers interleaved, random clears mid-frame, three ports at random slot numbers compared every clock | 9 s |
@@ -246,6 +272,7 @@ The two whole-design tests quoted under "Timings" belong to the design the block
 ## Resources (Yosys 0.72 `synth_xilinx -family xc7`, blocks alone, rough)
 | block | LUTs | FFs |
 |---|---|---|
+| AckFilter (×11) | ~102 each, ~1,120 total | 26 each, ~290 total |
 | FrameParse (×11) | ~71 each, ~780 total | 116 each, ~1,280 total |
 | SrcMatch | ~630 (mostly the 640-bit table's write decode and the compares) | 679 |
 | MacTx | ~175 | 110 |
@@ -255,7 +282,7 @@ For a folded receiver bank, `FrameParseBank(11)` with three readers (ACK slot: s
 ftype/seq/fp) is ~381 LUT + 28 RAM32M and 11 FF (Yosys 0.72, classic `abc`) in place of 11 FrameParse (~814 LUT,
 1,276 FF) and the readers' 11:1 muxes.
 
-About 1.8k LUTs and 2.2k FFs in all, roughly 1 % of an XC7K325T. No DSP or BRAM. The table could move to LUTRAM if
+About 2.9k LUTs and 2.5k FFs in all, roughly 1.5 % of an XC7K325T. No DSP or BRAM. The table could move to LUTRAM if
 it ever matters.
 
 ## Limitations and open questions
