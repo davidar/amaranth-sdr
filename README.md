@@ -1,7 +1,7 @@
 # amaranth-sdr
 
 Gateware building blocks for software-defined radio receivers and transmitters in
-[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Seven Python
+[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Nine Python
 packages live here, each installable on its own:
 
 - **[amaranth-dsp](packages/amaranth-dsp)**: streaming DSP for a wideband complex sample stream (60 MS/s from an
@@ -52,6 +52,11 @@ packages live here, each installable on its own:
   NIST's assessment tools), and a Kintex-7 measurement in its docs. Also three encrypt-only AES-128 cores with the
   key schedule on the fly (column-serial in LUTs, one round per clock in LUTs, or T-tables in block RAM) and a
   FIPS-197 reference; amaranth-ble's AES-CCM peripheral is built on them. Independent of the other packages.
+- **[amaranth-vrt](packages/amaranth-vrt)**: VITA 49 (VRT) packet streams: a gateware packetiser that turns up to
+  four complex sample streams into IF data and IF context packets (sample-counter or UTC timestamps, sc16 or the
+  12-bit link-efficient packing, whole-chunk drops the timestamps account for, context packets in order with the
+  data) with hooks for whatever carries them, and the Python codec that builds and parses the same bytes, extension
+  context packets and a loss tracker. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -70,7 +75,7 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
 pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" \
             -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" \
-            -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]"
+            -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -89,6 +94,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
 (cd packages/amaranth-crypto && python -m pytest -q)                     # 23 tests, about 20 s
+(cd packages/amaranth-vrt && python -m pytest -q)                        # 22 tests, about 3 minutes
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```
 
