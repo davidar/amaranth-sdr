@@ -29,7 +29,7 @@ from amaranth_vrt import codec
 
 iq = np.array([[100, -100], [2000, 0]], dtype=np.int16)
 pkt = codec.pack_data(count=0, sid=1, ts=123456, samples=iq)            # IF data, TSI 3 / TSF 1 (sample counter)
-ctx = codec.pack_context(count=1, sid=1, ts=123456, sample_rate_hz=10e6, if_offset_hz=0,
+ctx = codec.pack_context(count=0, sid=1, ts=123456, sample_rate_hz=10e6, if_offset_hz=0,
                          rf_hz=2.4e9, gain=codec.gain_field(40))
 d = codec.parse(pkt)
 assert d["ts"] == 123456 and (d["iq"] == iq).all()
@@ -62,7 +62,7 @@ word of each packet); counters `frames`, `contexts`, `batches`, `nopeer` (packet
 
 Guarantees: a packet holds one chunk of one source in one format; a chunk that does not fit whole is dropped whole,
 so the next packet's timestamp jumps by exactly the samples lost; contexts and data leave in the order they were
-recorded; the 4-bit packet count runs over every packet; every packet `codec.parse` reads and `pack_data` /
+recorded; the 4-bit packet count runs per packet stream (packet type, stream ID), as VITA 49 defines it; every packet `codec.parse` reads and `pack_data` /
 `pack_context` rebuild byte for byte.
 
 `Framing`: the hooks a carrier implements (a per-packet prefix such as Ethernet + IP + UDP headers, a batch header and

@@ -42,7 +42,9 @@ packet's checksum terms in a pipeline when the framing wants a checksum (store a
 the entries), then sends the batch: the framing's batch header, each packet with the framing's per-packet prefix in
 front of its VRT header and the payload words straight out of the data FIFO, and a zero tail word when the framing
 asks for one. Without a consumer, entries and their samples are discarded and counted (`nopeer`). The VRT 4-bit packet
-count runs over every packet sent (data and context).
+count is kept per packet stream, as VITA 49 defines it: one counter per (packet type, stream ID), i.e. one for each
+source's data packets and one for each source's context packets (2 * n_src counters). A packet takes its stream's
+count when its entry is gathered into a batch (a gathered batch is always sent whole); discarded entries take none.
 
 Takeover (`peer_new`, a sync strobe: a new consumer took the stream): entries already in the metadata FIFO were
 recorded before it but go to whichever consumer is current when their batch is gathered, so a context entry queued
@@ -449,7 +451,8 @@ class VrtStream(Elaboratable):
             m.d.comb += e_pay.eq(Mux(e_kind, V.CTX_PAYLOAD_BYTES, V.HDR_BYTES + (e_n << 2)))
 
         KMAX = self.kmax
-        IW = 1 + 1 + 64 + CB + 2 + 4 + 64 + 64 + 64 + 32 + UB  # kind, chg, ts, n, src, tag, rate, ifo, rf, gain[, utc]
+        IW = 1 + 1 + 64 + CB + 2 + 4 + 64 + 64 + 64 + 32 + 4 + UB  # kind, chg, ts, n, src, tag, rate, ifo, rf, gain,
+                                                             # count[, utc]
         if self.sc12:
             IW += 1                                          # [IW-1] sc12 (above the utc bit)
         m.submodules.info = info = Memory(shape=IW, depth=KMAX, init=[])
@@ -463,7 +466,21 @@ class VrtStream(Elaboratable):
             cr = csm.read_port(domain="comb")
 
         k = Signal(range(KMAX + 1)); tot = Signal(16)    # entries gathered, their slot bytes
-        cnt = Signal(4)                                  # VRT packet count of the next packet
+        # VRT packet counts, one per (packet type, stream ID): pcnt[kind * n_src + src] = the next packet's count
+        NS = self.n_src
+        pcnt = Array(Signal(4, name=f"pcnt_{'ctx' if kd else 'data'}{sv}") for kd in (0, 1) for sv in range(NS))
+
+        def take_count(kind, src):
+            """The count of the stream (kind, src) for the packet being gathered now (sync: a_cnt), and the stream's
+            counter advanced. src values beyond n_src - 1 never occur (the writer refuses them)."""
+            idx = Signal(range(2 * NS), name="pcnt_idx")
+            m.d.comb += idx.eq(Mux(kind, NS, 0) + src[:max(1, (NS - 1).bit_length())])
+            stm = [a_cnt.eq(pcnt[idx])]
+            with m.Switch(idx):
+                for i in range(2 * NS):
+                    with m.Case(i):
+                        m.d.sync += pcnt[i].eq(pcnt[i] + 1)
+            return stm
         fr.elab(m, self)                                 # the framing's own state (e.g. the consumer latched per batch)
 
         # gather pipeline: A (popped entry) -> B (lookups, partial sums) -> C (total) -> D (fold) -> write csum
@@ -512,7 +529,7 @@ class VrtStream(Elaboratable):
                                    + Mux(a_chg_e, cif_ch - (V.CIF0 >> 16), 0), a_sum))]
         m.d.comb += [iw.addr.eq(a_j), iw.en.eq(a_v),
                      iw.data.eq(Cat(a_kind, a_chg_e, a_ts, a_n, a_src, a_tag, self.ctx_rate, self.ctx_if,
-                                    self.ctx_rf, self.ctx_gain, *([a_u] if self.utc else []),
+                                    self.ctx_rf, self.ctx_gain, a_cnt, *([a_u] if self.utc else []),
                                     *([a_f12] if self.sc12 else [])))]
         if cs:
             tot_e = s1 + s2 + s3
@@ -532,7 +549,8 @@ class VrtStream(Elaboratable):
         r_kind = ir.data[0]; r_chg = ir.data[1]; r_ts = ir.data[2:66]; r_n = ir.data[66:66 + CB]
         r_src = ir.data[66 + CB:68 + CB]; r_rate = ir.data[72 + CB:136 + CB]; r_if = ir.data[136 + CB:200 + CB]
         r_rf = ir.data[200 + CB:264 + CB]; r_gain = ir.data[264 + CB:296 + CB]
-        r_u = ir.data[296 + CB] if self.utc else None
+        r_cnt = ir.data[296 + CB:300 + CB]
+        r_u = ir.data[300 + CB] if self.utc else None
         r_U = Signal(16); r_slot = Signal(16); r_hdr = Signal(32)
         if self.sc12:
             r_f12 = ir.data[IW - 1]
@@ -540,11 +558,11 @@ class VrtStream(Elaboratable):
             m.d.comb += [r_w.eq(pwords(r_n, r_f12)), r_items.eq(items_of(r_n, r_f12)),
                          r_U.eq(LO + Mux(r_kind, V.CTX_PAYLOAD_BYTES, V.HDR_BYTES + (r_w << 2))),
                          r_slot.eq(r_U + (fr.overhead - LO)),
-                         r_hdr.eq(vrt_hdr(r_kind, cnt + j[:4], r_w, r_u))]
+                         r_hdr.eq(vrt_hdr(r_kind, r_cnt, r_w, r_u))]
         else:
             m.d.comb += [r_U.eq(LO + Mux(r_kind, V.CTX_PAYLOAD_BYTES, V.HDR_BYTES + (r_n << 2))),
                          r_slot.eq(r_U + (fr.overhead - LO)),
-                         r_hdr.eq(vrt_hdr(r_kind, cnt + j[:4], r_n, r_u))]
+                         r_hdr.eq(vrt_hdr(r_kind, r_cnt, r_n, r_u))]
 
         be = be_bytes
         b = list(fr.prefix(r_U, cr.data if cs else None))
@@ -611,8 +629,9 @@ class VrtStream(Elaboratable):
                             m.d.sync += a_u.eq(md[72 + CB + SB])   # the utc bit sits above the sum (sc12 above it)
                         m.d.sync += [a_v.eq(1), a_kind.eq(1), a_chg.eq(1), a_ts.eq(md[2:66]), a_n.eq(0),
                                      a_src.eq(md[66 + CB:68 + CB]), a_tag.eq(md[68 + CB:72 + CB]), a_sum.eq(0),
-                                     a_j.eq(0), a_cnt.eq(cnt), k.eq(1),
+                                     a_j.eq(0), k.eq(1),
                                      tot.eq(V.CTX_PAYLOAD_BYTES + fr.overhead)]
+                        m.d.sync += take_count(C(1, 1), md[66 + CB:68 + CB])
                         if self.sc12:
                             m.d.sync += a_f12.eq(md[MW - 1])
                     m.next = "GATHER"
@@ -634,8 +653,9 @@ class VrtStream(Elaboratable):
                         m.d.sync += a_u.eq(md[72 + CB + SB])   # the utc bit sits above the sum (sc12 above it)
                     m.d.sync += [a_kind.eq(md[0]), a_chg.eq(md[1]), a_ts.eq(md[2:66]), a_n.eq(md[66:66 + CB]),
                                  a_src.eq(md[66 + CB:68 + CB]), a_tag.eq(md[68 + CB:72 + CB]),
-                                 a_sum.eq(md[72 + CB:72 + CB + SB]), a_j.eq(k), a_cnt.eq(cnt + k[:4]),
+                                 a_sum.eq(md[72 + CB:72 + CB + SB]), a_j.eq(k),
                                  k.eq(k + 1), tot.eq(tot + slot)]
+                    m.d.sync += take_count(md[0], md[66 + CB:68 + CB])
                     if self.sc12:
                         m.d.sync += a_f12.eq(md[MW - 1])
                 with m.Else():
@@ -716,7 +736,7 @@ class VrtStream(Elaboratable):
                 with m.If(tail):
                     m.d.comb += [self.o_data.eq(0), self.o_valid.eq(1), self.o_last.eq(1)]
                 with m.If(~tail | self.o_ready):
-                    m.d.sync += [cnt.eq(cnt + k[:4]), self.batches.eq(self.batches + 1),
+                    m.d.sync += [self.batches.eq(self.batches + 1),
                                  self.frames.eq(self.frames + nd), self.contexts.eq(self.contexts + nc)]
                     m.next = "IDLE"
         return m

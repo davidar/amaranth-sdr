@@ -44,8 +44,10 @@ transport is VITA 49-derived and uses header bits 25/24 as start/end of burst (s
 | vtivrt | framed; no CIF decode; TSF 1 timestamp read as 0 (honours picoseconds only); payload as int32 words | | | raw words | | |
 
 The packet count: the VITA 49.2 Lua dissector and DIFI's checker track the 4-bit count per (packet type, stream ID),
-as the published descriptions require, and flag a "packet count gap" on every interleaved stream, because `VrtStream`
-keeps one counter over all its packets (VRT_NOTES section 1). The other tools do not check it.
+as the published descriptions require. `VrtStream` and the codec keep it that way (since 0.1.0; an earlier
+development state kept one counter over all packets and was flagged with a "packet count gap" on every interleaved
+stream). Checked again on two interleaved data streams with their contexts: the Lua dissector reports no gap. The
+other tools do not check the count.
 
 ## Results: the DIFI profile packets (`difi`)
 
@@ -80,8 +82,6 @@ Version + context + 4 data packets, sc16 and sc12, TSI 1:
 
 ## This package's own departures
 
-- One packet counter over every stream and packet type (VRT_NOTES section 1, section 7): flagged by the per-stream
-  checkers. A per-stream counter is an open option.
 - `PFMT_LE` (bit 12 of the payload format) is a reserved bit used for little-endian components, off by default;
   libvrt refuses it, SoapySDR byte-swaps (it warns and has a `data_endian=little` argument).
 - `codec.parse` refuses anything `VrtStream` does not send (class ID, other TSI/TSF, fields it does not decode), on

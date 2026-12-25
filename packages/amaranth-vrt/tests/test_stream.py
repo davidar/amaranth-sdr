@@ -120,8 +120,11 @@ def check(packets, sent, big_endian=True, flat_of_utc=None):
                                  rf_hz=V.fixed_hz(p["rf_raw"]), gain=p["gain"], utc_sec=us, sc12=p["sc12"])
         assert b == ref
         res.append(p)
-    counts = [p["count"] for p in res]
-    assert all(b == (a + 1) & 15 for a, b in zip(counts, counts[1:])), counts
+    streams = {}                     # the 4-bit count runs per packet stream (packet type, stream ID), from 0
+    for p in res:
+        key = (p["ptype"], p["sid"])
+        assert p["count"] == streams.get(key, 0), (key, p["count"], streams.get(key, 0))
+        streams[key] = (p["count"] + 1) & 15
     return res
 
 
@@ -180,6 +183,20 @@ def test_context_cadence_brk_src_request_period():
     assert any(not p["change"] for p in ctx), "no periodic context"
     assert any(p["sid"] == 1 and p["sample_rate_hz"] == 10e6 and p["if_offset_hz"] == -14e6 for p in ctx)
     assert st["contexts"] == len(ctx)
+
+
+def test_packet_count_per_stream():
+    """One 4-bit count per (packet type, stream ID): two sources and their contexts interleaved, each stream counts
+    0, 1, 2, ... on its own (check() asserts it), so a per-stream checker sees no gap; LossTracker agrees."""
+    out, st, sent = run(9000, chunk=48, src=lambda c: (c // 1500) & 1, ctx_period=900, req=(2500, 4100))
+    res = check(out, sent)
+    keys = {(p["ptype"], p["sid"]) for p in res}
+    assert keys == {(V.PT_DATA_SID, 0), (V.PT_DATA_SID, 1), (V.PT_CONTEXT, 0), (V.PT_CONTEXT, 1)}
+    assert max(p["count"] for p in res if p["ptype"] == V.PT_DATA_SID) == 15, "no data stream wrapped"
+    t = V.LossTracker(FS)
+    for p in res:
+        t.on(p)
+    assert t.count_gaps == 0
 
 
 def test_rf_unknown_forces_change_indicator():

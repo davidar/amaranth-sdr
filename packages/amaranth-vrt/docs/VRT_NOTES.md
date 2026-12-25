@@ -10,10 +10,10 @@ descriptions of the packet layout and Wireshark's `vrt` dissector, which decodes
 (`tshark -d udp.port==N,vrt` on a capture of them). Points that rest on memory of the standards, not on a document at
 hand:
 
-- The packet count is per stream ID and packet type (VITA 49.0 rule 6.1.1-8, from memory). `VrtStream` keeps one 4-bit
-  counter over every packet it sends (data and context, all stream IDs); a receiver that expects the per-stream rule
-  sees a "gap" on every interleaved stream, which `LossTracker` avoids by counting over the whole port. A per-stream
-  counter is an open option (section 7).
+- The packet count is per packet stream: one 4-bit counter per stream ID and packet type (VITA 49.0 rule 6.1.1-8,
+  from memory), so a source's data packets and its context packets count separately. `VrtStream` keeps one counter
+  per (packet type, stream ID) it can send (2 * n_src); `LossTracker` checks the count the same way. Both third-party
+  checkers that track the count (the VITA 49.2 Lua dissector, DIFI-Certification) agree (docs/INTEROP.md).
 - TSI 1 = UTC, TSI 3 = "other"; TSF 1 = sample count, whose fractional field rolls over to 0 at each integer-seconds
   step when TSI is 1 (VITA 49.2 semantics, from memory). With TSI 3 the integer field is 0 and the fractional field is
   a free-running 64-bit sample counter.
@@ -74,7 +74,9 @@ either way, so the checksum needs no correction.
 waiting entries would fill one (estimated from the head entry's size), the head is a context, or nothing new arrived
 for `idle_clocks`. It gathers entries while they fit (`kmax`, the framing's `max_bytes`), passing each through a
 4-stage pipeline (A: entry, B: partial sums and the context lookup, C: total, D: fold) that writes the packet's
-complemented one's complement sum into a small memory when the framing asks for a checksum. Then it emits the
+complemented one's complement sum into a small memory when the framing asks for a checksum. Stage A also gives the
+packet its stream's 4-bit count (one counter per packet type and stream ID, advanced as the entry is gathered: a
+gathered batch is always sent whole) and stores it beside the entry's fields. Then it emits the
 framing's batch states, and for each packet the framing's prefix, the VRT header (and the context fields), and the
 payload straight from the data FIFO (sc12: through a 56-bit packer, one sample in and up to one word out per clock).
 
@@ -119,16 +121,15 @@ the block it replaced. The bare default suits a datagram or packet sink that tak
 ## 6. Tests
 
 - `tests/test_codec.py`: byte layouts of data, context, extension context and UTC packets; sc12 vectors; field subsets
-  and refusals; `LossTracker` in both timestamp domains.
+  and refusals; `LossTracker` in both timestamp domains and per packet stream.
 - `tests/test_stream.py`: Amaranth simulation with the bare framing; every packet rebuilt byte for byte with the codec;
   continuity of samples and timestamps; whole-chunk drops vs the timestamp jump and the counters; context cadence,
-  RF-unknown change indicator, takeover; no consumer; burst mode; sc12 rounding and the 3 mod 4 drop; UTC switching;
+  RF-unknown change indicator, takeover; the packet count per (type, stream ID) on interleaved sources; no consumer; burst mode; sc12 rounding and the 3 mod 4 drop; UTC switching;
   a length-prefix container that exercises every framing hook including the checksum; option netlists (off = the
   default, every combination distinct).
 
 ## 7. Limitations and open questions
 
-- One packet counter over all stream IDs (section 1); a per-stream counter would cost four 4-bit counters.
 - `VrtStream` and `codec.pack_*` send no class ID, trailer, CIF1-7 or reference level field; `codec.parse` refuses
   context fields it does not decode (`read.read` and `difi` cover those).
 - The context field set is fixed at elaboration (the five fields above); a build-time field list would make the
@@ -143,6 +144,6 @@ the block it replaced. The bare default suits a datagram or packet sink that tak
   a DIFI build option would add the two class ID words to every packet (header bit 27 + 8 bytes; the size fields and
   sc12 pad bits follow), a 27-word context template (12 more words, mostly constants), the link-efficient bit on sc16
   (bit-identical payload) and a version packet with the context, and needs a per-stream packet counter, since DIFI's
-  checker tracks counts per stream and packet class. Not built.
+  checker tracks counts per stream and packet class (the per-stream count is built). Not built.
 - Third-party tools disagree with each other in places (docs/INTEROP.md); this package follows the published
   descriptions and lists tool limitations there instead of copying them.

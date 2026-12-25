@@ -6,8 +6,9 @@ Packets are big-endian 32-bit words:
 
     word 0   header: [31:28] packet type (1 IF data with stream ID, 4 IF context, 5 extension context), [27] C 0 (no
              class ID), [26] T 0 (no trailer, data) / TSM 0 (context), [25:24] 0, [23:22] TSI, [21:20] TSF 0b01
-             (sample count), [19:16] packet count (4 bits, mod 16), [15:0] packet size in 32-bit words (header
-             included)
+             (sample count), [19:16] packet count (4 bits, mod 16, one counter per packet stream: per packet type
+             and stream ID, so a source's data packets and its context packets count separately), [15:0] packet size
+             in 32-bit words (header included)
     word 1   stream ID
     word 2   integer-seconds timestamp: 0 with TSI 3 ("other": a free-running sample counter), POSIX seconds with
              TSI 1 (UTC)
@@ -283,8 +284,9 @@ def parse_ext_context(buf):
 
 
 class LossTracker:
-    """Host-side loss accounting for one port's packets: packets missed by the 4-bit count (one counter over every
-    packet the sender sends), samples missed by the timestamp jump. The timestamp counts `clock_hz` ticks for every
+    """Host-side loss accounting for one port's packets: packets missed by the 4-bit count (kept per packet stream:
+    one counter per (packet type, stream ID), as VITA 49 defines it; a stream's first packet sets its counter), samples
+    missed by the timestamp jump. The timestamp counts `clock_hz` ticks for every
     stream, so a decimated stream's samples are clock_hz / rate ticks apart; the rate comes from the last context packet
     of that stream ID (1 tick per sample until one arrives).
 
@@ -296,7 +298,7 @@ class LossTracker:
 
     def __init__(self, clock_hz, flat_of_utc=None, period=None):
         self.clock_hz = clock_hz
-        self.count = None; self.next_ts = {}; self.ticks = {}
+        self.count = {}; self.next_ts = {}; self.ticks = {}
         self.flat_of_utc = flat_of_utc; self.period = clock_hz if period is None else period
         self.packets = 0; self.count_gaps = 0; self.lost_ticks = 0; self.lost_samples = 0; self.ts_events = 0
         self.domain_changes = 0
@@ -310,10 +312,12 @@ class LossTracker:
 
     def on(self, d):
         self.packets += 1
-        if self.count is not None and d["count"] != (self.count + 1) & 15:
-            self.count_gaps += 1
-        self.count = d["count"]
         sid = d["sid"]
+        key = (d["ptype"], sid)
+        prev = self.count.get(key)
+        if prev is not None and d["count"] != (prev + 1) & 15:
+            self.count_gaps += 1
+        self.count[key] = d["count"]
         if d["ptype"] == PT_CONTEXT:
             if d["sample_rate_hz"]: self.ticks[sid] = self.clock_hz / d["sample_rate_hz"]
             return

@@ -115,6 +115,21 @@ def test_loss_tracker_count_and_timestamp():
     assert t.count_gaps == 1 and t.lost_samples == 100 and t.ts_events == 1 and t.lost_ticks == 3000
 
 
+def test_loss_tracker_counts_per_packet_stream():
+    """The 4-bit count runs per (packet type, stream ID): interleaved streams that each count 0, 1, 2 are no gap;
+    a packet missing from one stream is one gap."""
+    t = V.LossTracker(FS)
+    z = np.zeros((10, 2), np.int16)
+    for k in range(3):
+        for sid in (0, 3):
+            t.on(V.parse(V.pack_context(k, sid, 10 * k, FS, 0)))
+            t.on(V.parse(V.pack_data(k, sid, 10 * k, z)))
+    assert t.count_gaps == 0
+    t.on(V.parse(V.pack_data(4, 3, 30, z)))                               # stream (data, 3): count 3 missing
+    t.on(V.parse(V.pack_context(3, 3, 40, FS, 0)))                       # stream (context, 3): in order
+    assert t.count_gaps == 1
+
+
 def test_loss_tracker_utc_domain():
     """Across a UTC second: exact with a map of (seconds, ticks) onto the counter, `period` ticks per second without;
     a change of domain is an event, never loss."""
