@@ -9,3 +9,7 @@ First release.
   with an application payload, TSI 3 sample-counter and TSI 1 UTC timestamps, `LossTracker`.
 - `stream`: `VrtStream`, a gateware packetiser (Amaranth 0.5): chunking with whole-chunk drop, context cadence and
   takeover, sc12 and UTC build options, batching, and the `Framing` hooks (bare packets by default).
+- `read`: a tolerant reader for VITA 49 packets from other sources (class ID, any TSI / TSF, trailer, any CIF0
+  field); `codec.parse` stays strict.
+- `difi`: DIFI 1.2.1 sample-count profile packets (data, 27-word context, version), passing DIFI-Certification.
+- docs/INTEROP.md: results against eleven third-party VRT / DIFI tools.
