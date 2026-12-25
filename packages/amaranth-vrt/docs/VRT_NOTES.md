@@ -129,10 +129,20 @@ the block it replaced. The bare default suits a datagram or packet sink that tak
 ## 7. Limitations and open questions
 
 - One packet counter over all stream IDs (section 1); a per-stream counter would cost four 4-bit counters.
-- No class ID, trailer, CIF1-7 or reference level field; `parse` refuses context fields it does not decode.
+- `VrtStream` and `codec.pack_*` send no class ID, trailer, CIF1-7 or reference level field; `codec.parse` refuses
+  context fields it does not decode (`read.read` and `difi` cover those).
 - The context field set is fixed at elaboration (the five fields above); a build-time field list would make the
   context packet smaller for consumers that need less.
 - sc12 is big-endian only (VITA's bit order).
 - Little-endian payloads use a reserved payload-format bit (`PFMT_LE`), a non-standard choice; off by default.
 - No VRT-in (depacketiser) side in this release.
-- Not checked against DIFI (whose packet layouts are a constrained VRT profile); do not claim DIFI compliance.
+- The plain packets are not DIFI packets: DIFI requires a class ID with the DIFI OUI, a 7-word data prologue, a
+  27-word context with a fixed field set (adding bandwidth, IF reference, reference point, reference level, timestamp
+  adjustment and calibration time, state / event), link-efficient packing and a version context packet. The `difi`
+  module builds those packets in software (checked with DIFI-Certification, docs/INTEROP.md). `VrtStream` does not:
+  a DIFI build option would add the two class ID words to every packet (header bit 27 + 8 bytes; the size fields and
+  sc12 pad bits follow), a 27-word context template (12 more words, mostly constants), the link-efficient bit on sc16
+  (bit-identical payload) and a version packet with the context, and needs a per-stream packet counter, since DIFI's
+  checker tracks counts per stream and packet class. Not built.
+- Third-party tools disagree with each other in places (docs/INTEROP.md); this package follows the published
+  descriptions and lists tool limitations there instead of copying them.
