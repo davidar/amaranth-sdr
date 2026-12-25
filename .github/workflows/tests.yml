@@ -73,9 +73,11 @@ jobs:
           tar xzf /tmp/oss-cad-suite.tgz -C "$HOME/tools"
           tar xzf /tmp/saw.tgz -C "$HOME/tools/saw" --strip-components=1
           rm /tmp/oss-cad-suite.tgz /tmp/saw.tgz
-          # SAW first: its bundled solvers are the ones it was released with
-          echo "$HOME/tools/saw/bin" >> "$GITHUB_PATH"
+          # SAW first: its bundled solvers are the ones it was released with. The runner prepends each line in
+          # turn, so the line written last comes first. sby's engines run OSS CAD Suite's solvers either way (its
+          # yosys-smtbmc puts its own bin first).
           echo "$HOME/tools/oss-cad-suite/bin" >> "$GITHUB_PATH"
+          echo "$HOME/tools/saw/bin" >> "$GITHUB_PATH"
       - name: Install the packages
         run: |
           python -m pip install --upgrade pip

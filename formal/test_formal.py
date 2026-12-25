@@ -370,13 +370,20 @@ BANK_FRAME_MUTANTS = {
 }
 
 
+# yices with and without presat, side by side; the first counterexample ends the run. On phr_length_bits (caught at
+# step 30) yices 2.6 (SAW's bundle) takes under a minute with presat and stalls at step 21 without it; yices 2.8 (OSS
+# CAD Suite, whose yosys-smtbmc always runs its own solvers) stalls at step 22 with presat and takes about 70 s
+# without. presat only checks that the assumptions are satisfiable, which a counterexample shows anyway.
+YICES_BOTH = "smtbmc yices\nsmtbmc --nopresat yices"
+
+
 @needs_saw
 @pytest.mark.parametrize("name", BANK_FRAME_MUTANTS)
 def test_mutant_zbank_frame(name, tmp_path):
     """Frame.md with one thing changed: ZigbeeRxBank's frame machine must no longer match it, at the expected claim."""
     replace, claim, depth = BANK_FRAME_MUTANTS[name]
     ils, d, v = _zbank_frame(replace=replace)
-    r = sby.run("zframe_" + name, ils, "zbank_frame.sv", "zbank_frame", mode="bmc", engine="smtbmc yices",
+    r = sby.run("zframe_" + name, ils, "zbank_frame.sv", "zbank_frame", mode="bmc", engine=YICES_BOTH,
                 depth=depth, defines=d, verilog=v, workdir=tmp_path / "m", timeout=600)
     assert r.status == "FAIL", f"mutant {name} was not caught: {r.status}"
     failed = _failed_claims(r, "zbank_frame.sv")

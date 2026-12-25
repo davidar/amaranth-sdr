@@ -55,7 +55,8 @@ changed (a table entry, the backwards table index, a sign, a swap, the first ang
 BleRxBank against the BLE specification mutants (CRC polynomial, whitening tap, length rule, bit order, abort ignored,
 abort reporting an end; each at the claim it breaks), and BleRxBank with a bin coming back after 2 clocks, both for
 the link stage and for the memory schedule. For 802.15.4: ZigbeeRxBank's frame machine against Frame.md with one
-thing changed (search threshold, SFD nibble, PHR length bits, ACK request bit), both evaluators against
+thing changed (search threshold, SFD nibble, PHR length bits, ACK request bit; yices with and without presat side by
+side, since yices 2.6 and 2.8 each stall on the PHR mutant in one of the two modes), both evaluators against
 `evaluateCounted` with one thing changed (the tie-break; for the bank, an ignored hold; for ZigbeeRx, the last
 step), both counters against a `masked` with a wrong window, each at the claim it breaks; and ZigbeeRxBank with a
 bin coming back after 2 clocks (frame machine), 5 (evaluator) and 10 (memory schedule). Three more Frame.md mutants
