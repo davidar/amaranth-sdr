@@ -1,4 +1,4 @@
-# amaranth_ieee802154.mac: 802.15.4 lower MAC for an OpenThread RCP
+# amaranth_zigbee.mac: 802.15.4 lower MAC for an OpenThread RCP
 
 The blocks give an FPGA radio what an OpenThread radio co-processor (RCP) does in hardware, so that a host can
 speak Spinel to OpenThread's `ot-daemon`/`otbr-agent`: CSMA-CA with CCA before host transmissions, the ACK wait

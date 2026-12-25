@@ -289,7 +289,7 @@ def test_cryptol_spec_matches_the_numpy_model():
 def test_fcs_and_logenc_specs_match_the_python_models():
     import random
     from amaranth_dsp.logenc import log_encode_np
-    from amaranth_ieee802154.model import crc16
+    from amaranth_zigbee.model import crc16
     rng = random.Random(4)
     frames = [[rng.randrange(256) for _ in range(n)] for n in (1, 2, 5, 9, 40, 127)]
     got = cryptol.evaluate(FCS, [f"fcs [{', '.join(f'{b:#04x}' for b in f)}]" for f in frames])
@@ -432,12 +432,12 @@ def test_zbank_needs_its_gaps(tmp_path):
 
 @needs_saw
 def test_frame_spec_matches_the_python_model():
-    """Frame.md against amaranth_ieee802154.model (the receiver model the gateware was checked against): the 16
+    """Frame.md against amaranth_zigbee.model (the receiver model the gateware was checked against): the 16
     expanded patterns and the mask, every candidate count and the decision for histories near a symbol and random
     ones; then its own properties (`decide` is the first smallest, the evaluator decides as `decide` does, the
     grouped count is the count, a PPDU round-trips through `frame`)."""
     import random
-    from amaranth_ieee802154 import model
+    from amaranth_zigbee import model
     L = model.SYM_LEN
     got = cryptol.evaluate(FRAME, ["join [ pattern s | s <- [0 .. 15] ]", "counted"])
     assert int(got[0], 16) == sum(p << (L * (15 - s)) for s, p in enumerate(model.EPAT))

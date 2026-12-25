@@ -1,4 +1,4 @@
-# amaranth_ieee802154: 802.15.4 O-QPSK PHY
+# amaranth_zigbee: 802.15.4 O-QPSK PHY
 
 The receiver and modulator were designed and verified in simulation first. Since then they have been compiled
 with Quartus (Cyclone V) and Vivado (Kintex-7) and run on an AD9361-based board, where the receiver decoded live
@@ -11,7 +11,7 @@ the design record; the limitations at the end still apply.
   channel filter, int16 quantisation), `tx_golden` (bit-exact modulator output) and `rx_model`
   (bit-exact receiver: same integers, same state machine, same sample indices as the gateware).
 - `rx.py` — `ZigbeeRx`. `tx.py` — `ZigbeeTx`. `simutil.py` — simulator drivers.
-- `sweep.py` — sensitivity sweep on the model: `python -m amaranth_ieee802154.sweep 300`.
+- `sweep.py` — sensitivity sweep on the model: `python -m amaranth_zigbee.sweep 300`.
 - `tests/test_constants.py`, `test_model.py`, `test_rx.py`, `test_tx.py` (+ `test_mac.py` for the MAC).
 
 ## Receiver structure (non-coherent, no CFO estimate, one multiplier)

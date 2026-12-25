@@ -1,5 +1,5 @@
-// ZigbeeRxBank (amaranth_ieee802154.fold), the folded 802.15.4 receiver: its frame machine, for every bin, against
-// the receiver specification packages/amaranth-ieee802154/spec/Frame.md (Cryptol), function `frame`.
+// ZigbeeRxBank (amaranth_zigbee.fold), the folded 802.15.4 receiver: its frame machine, for every bin, against
+// the receiver specification packages/amaranth-zigbee/spec/Frame.md (Cryptol), function `frame`.
 //
 // The bank keeps each bin's frame state (search window, preamble / SFD / PHR / PSDU state, target, resume point,
 // FCS register, counters, signal levels) in a RAM (BinState "ctl"): read at clock 13, updated at 15 (with the FCS

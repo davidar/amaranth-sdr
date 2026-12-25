@@ -220,7 +220,7 @@ The receivers' own tests are not run through this front end in this package; in 
 2. Demultiplex each FFT output with a bin counter that resets on `sof_out`:
    `rx.stb_in = fft.stb_out & (bin == k)`, with i/q shared from the FFT's registered output scaled as above
    (`>> 3` for 802.15.4, `>> 4` for BLE) and saturated to 16 bits. Receivers that latch i/q only on `stb_in` can
-   share the bus. 802.15.4 strobes are then exactly 12 clocks apart (`ZigbeeRx` from amaranth-ieee802154 needs
+   share the bus. 802.15.4 strobes are then exactly 12 clocks apart (`ZigbeeRx` from amaranth-zigbee needs
    >= 4) and BLE strobes exactly 30 apart. The spacing is exact because the output never has gaps, but only while
    the input strobe is regular.
 3. Map channels to bins with `bin_for_offset(off, m)` from the channel offsets (from the LO, in MHz).

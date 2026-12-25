@@ -19,7 +19,7 @@ from amaranth import *
 from amaranth.lib import wiring
 from amaranth.lib.wiring import In, Out
 
-from amaranth_ieee802154 import model as M
+from amaranth_zigbee import model as M
 from amaranth_dsp.logenc import log_encode
 
 SEARCH, PRE, SFD2, PHR0, PHR1, D0, D1 = range(7)

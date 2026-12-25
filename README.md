@@ -12,7 +12,7 @@ packages live here, each installable on its own:
   multipliers of one down-converter per channel. Also per-bin power and ADC-clip reports, a log encoder, a GPS
   PPS-disciplined UTC label for every sample, and on the transmit side an interpolator and a 2-FSK / GFSK modulator
   with run-time symbol rate and deviation.
-- **[amaranth-ieee802154](packages/amaranth-ieee802154)**: the IEEE 802.15.4 2.4 GHz O-QPSK PHY used by Thread
+- **[amaranth-zigbee](packages/amaranth-zigbee)**: the IEEE 802.15.4 2.4 GHz O-QPSK PHY used by Thread
   and Zigbee. A non-coherent receiver with one multiplier (under 1 % PER at about 5 dB Ec/N0 with ±200 kHz offset,
   on the bit-exact model), a half-sine modulator, and the lower-MAC pieces an OpenThread radio co-processor needs
   from its radio: MAC header parser, source-match table for Frame Pending, unslotted CSMA-CA with CCA, and the ACK
@@ -60,7 +60,7 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
-pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]" \
+pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-ble[test]" \
             -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" \
             -e "packages/amaranth-etherbone[test]"
 ```
@@ -72,8 +72,8 @@ Verilog export, not for the tests), numpy and scipy.
 
 ```sh
 (cd packages/amaranth-dsp && python -m pytest -q)                        # 135 tests, about 90 s
-(cd packages/amaranth-ieee802154 && python -m pytest -q -m "not slow")   # 33 tests, under a minute
-(cd packages/amaranth-ieee802154 && python -m pytest -q)                 # all 39, about 3 minutes
+(cd packages/amaranth-zigbee && python -m pytest -q -m "not slow")       # 40 tests, several minutes
+(cd packages/amaranth-zigbee && python -m pytest -q)                     # all 47
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 95 tests, about 1.5 minutes
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 97, about 2.5 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)

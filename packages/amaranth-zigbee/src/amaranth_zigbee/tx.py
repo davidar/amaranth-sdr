@@ -17,8 +17,8 @@ from amaranth import *
 from amaranth.lib import wiring
 from amaranth.lib.wiring import In, Out
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.rx import crc16_byte
+from amaranth_zigbee import model as M
+from amaranth_zigbee.rx import crc16_byte
 
 F_IDLE, F_HDR, F_DATA, F_CRC0, F_CRC1, F_DONE = range(6)
 HDR = list(M.PREAMBLE) + [M.SFD]

@@ -188,7 +188,7 @@ per clock and keeps what a one-channel receiver holds in registers in RAM, one e
   given) offset per kind.
 
 `amaranth_ble.fold.BleRxBank` is built this way; `tests/test_fold.py` here shows the pattern on a toy receiver.
-`amaranth_ieee802154.mac.FrameParseBank` uses `SlotState`.
+`amaranth_zigbee.mac.FrameParseBank` uses `SlotState`.
 
 #### `log_encode(v)` / `log_encode_np(v)`
 
@@ -335,7 +335,7 @@ formal harness in this package.
 - Band power codes are relative (log digital power). Converting to dBm needs a calibration of the whole
   receive chain.
 - The BLE half of the band power is scaled to match the RSSI of `BleRx` in amaranth-ble (constants `MAG_SCALE`,
-  `EMA_BIAS` in `bandpower.py`); the 802.15.4 half matches `ZigbeeRx` in amaranth-ieee802154.
+  `EMA_BIAS` in `bandpower.py`); the 802.15.4 half matches `ZigbeeRx` in amaranth-zigbee.
 - The notes in `docs/` were written while the blocks were built and still record what was unknown at the time.
   Where integration answered a question, the notes say so.
 

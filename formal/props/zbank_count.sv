@@ -1,5 +1,5 @@
-// ZigbeeRxBank (amaranth_ieee802154.fold): the counter of its symbol evaluator against `candidate` of the receiver
-// specification packages/amaranth-ieee802154/spec/Frame.md, the mismatches of the candidate (offset, symbol) a step
+// ZigbeeRxBank (amaranth_zigbee.fold): the counter of its symbol evaluator against `candidate` of the receiver
+// specification packages/amaranth-zigbee/spec/Frame.md, the mismatches of the candidate (offset, symbol) a step
 // is on, which is `count` of `masked`. With the evaluator and snapshot RAMs' read data free (every clock, any value):
 //   - the XOR stage (clock 9) holds `masked` of the snapshot and the step k read at clock 8;
 //   - the popcount (clocks 10-12) gives `count` of the XOR stage 3 clocks earlier.

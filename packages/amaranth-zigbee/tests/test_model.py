@@ -2,8 +2,8 @@
 import numpy as np
 import pytest
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.sweep import per
+from amaranth_zigbee import model as M
+from amaranth_zigbee.sweep import per
 
 
 def decoded(i, q):

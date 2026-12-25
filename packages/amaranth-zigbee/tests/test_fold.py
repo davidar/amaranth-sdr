@@ -15,9 +15,9 @@ import numpy as np
 import pytest
 from amaranth import *
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.rx import ZigbeeRx
-from amaranth_ieee802154.fold import ZigbeeRxBank, LATENCY, EARLY_CARRIER_LEAD
+from amaranth_zigbee import model as M
+from amaranth_zigbee.rx import ZigbeeRx
+from amaranth_zigbee.fold import ZigbeeRxBank, LATENCY, EARLY_CARRIER_LEAD
 from amaranth_dsp.foldsim import BankBus, run_bank, compare_events
 
 MB = 12

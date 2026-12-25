@@ -1,4 +1,4 @@
-// ZigbeeRxBank (amaranth_ieee802154.fold): the read/write schedule of its per-bin memories, on the bank's netlist.
+// ZigbeeRxBank (amaranth_zigbee.fold): the read/write schedule of its per-bin memories, on the bank's netlist.
 // Each memory holds per-bin registers. A visit reads an entry, works on it for a few clocks and writes it back:
 //   BinState "front" (delay-line phase, fill, sample number)   read 0, written 1
 //   the delay line (5 samples per bin, entry = bin and phase)    read 1, written 2

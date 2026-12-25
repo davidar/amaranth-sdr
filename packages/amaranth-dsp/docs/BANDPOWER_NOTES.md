@@ -92,7 +92,7 @@ Word rate at the defaults, with 11 + 29 slots: 12 words / 0.105 s + 29 / 0.131 s
 
 ## Scale: a band code means what a frame RSSI code means on the same channel
 
-802.15.4. ZigbeeRx's RSSI (amaranth_ieee802154.rx) is log_encode(acc >> 6) with acc += x - (acc >> 6), latched after the SFD. For a steady
+802.15.4. ZigbeeRx's RSSI (amaranth_zigbee.rx) is log_encode(acc >> 6) with acc += x - (acc >> 6), latched after the SFD. For a steady
 input that EMA is stable exactly at acc = 64x .. 64x + 63, so acc >> 6 = x; the band mean is sum(x) >> L = x. Same
 input, same code. Worked: a tone of amplitude 1000 on the bank bus gives i² + q² = 10⁶, x = 15625, e = 13,
 m = (15625 >> 10) & 7 = 7, code (13 - 2) · 8 + 7 = **95 from both**. Measured (against the receiver models) from amplitude 30

@@ -1,8 +1,8 @@
 """Simulation drivers shared by the tests (Amaranth 0.5 Python simulator)."""
 from amaranth.sim import Simulator
 
-from amaranth_ieee802154.rx import ZigbeeRx
-from amaranth_ieee802154.tx import ZigbeeTx
+from amaranth_zigbee.rx import ZigbeeRx
+from amaranth_zigbee.tx import ZigbeeTx
 
 
 def run_rx(i, q, spacing=4, tail_cycles=200, vcd=None):

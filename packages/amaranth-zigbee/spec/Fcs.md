@@ -5,7 +5,7 @@ known elsewhere as CRC-16/KERMIT.
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Fcs.md` loads them (try `fcs [0x02, 0x00, 0x6A]`). The byte update shared by the
-gateware receiver and transmitter, `amaranth_ieee802154.rx.crc16_byte`, is formally proved equal to `crcByte`
+gateware receiver and transmitter, `amaranth_zigbee.rx.crc16_byte`, is formally proved equal to `crcByte`
 below (`formal/`, proof `crc16_byte`). The notation is summarised in
 [formal/CRYPTOL.md](../../../formal/CRYPTOL.md).
 

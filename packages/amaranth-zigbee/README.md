@@ -1,25 +1,28 @@
-# amaranth-ieee802154
+# amaranth-zigbee
 
-IEEE 802.15.4 blocks for [Amaranth HDL](https://amaranth-lang.org/): the 2.4 GHz O-QPSK PHY under Thread and
-Zigbee (a non-coherent receiver and a half-sine modulator) and the timing-critical parts of the lower MAC that an
-OpenThread radio co-processor (RCP) expects from its radio (CSMA-CA with CCA, the ACK wait, Frame Pending by
+The IEEE 802.15.4 PHY and MAC used by Zigbee and Thread, as blocks for [Amaranth HDL](https://amaranth-lang.org/):
+the 2.4 GHz O-QPSK PHY (a non-coherent receiver and a half-sine modulator) and the timing-critical parts of the
+lower MAC that an OpenThread radio co-processor (RCP) expects from its radio (CSMA-CA with CCA, the ACK wait, Frame Pending by
 source match). The receiver is bit-exact with a numpy model, so the model's long sensitivity runs stand for the
 gateware.
+
+The package was first called `amaranth-ieee802154`. The old module name `amaranth_ieee802154` still imports, as an
+alias of `amaranth_zigbee` that warns once (`DeprecationWarning`); it is removed in 0.2.0.
 
 | Module | Block | What it does |
 |---|---|---|
 | [`spec/Fcs.md`](spec/Fcs.md) | | The frame check sequence as a specification to read and run (literate Cryptol); the gateware's CRC byte update is formally proved against it |
 | [`spec/Frame.md`](spec/Frame.md) | | The receiver after its front end as a specification to read and run (literate Cryptol): patterns, symbol decisions, the one-candidate-per-step evaluator, framing. `ZigbeeRxBank`'s frame machine and evaluator, and `ZigbeeRx`'s evaluator, are formally proved against it |
-| `amaranth_ieee802154.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
-| `amaranth_ieee802154.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
-| `amaranth_ieee802154.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
-| `amaranth_ieee802154.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
+| `amaranth_zigbee.rx` | `ZigbeeRx` | Non-coherent O-QPSK receiver: 10 MS/s complex in, PSDU bytes, CRC, RSSI out |
+| `amaranth_zigbee.fold` | `ZigbeeRxBank` | `ZigbeeRx` folded onto a channel bank's bus: one pipelined receiver serves every bin, decision for decision the same as one `ZigbeeRx` per bin |
+| `amaranth_zigbee.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
+| `amaranth_zigbee.mac` | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
 | | `FrameParseBank` | `FrameParse` for every slot of a folded receiver bank: one walker on the tagged event stream, per-slot state in LUT RAM, read ports by slot |
 | | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
 | | `MacTx` | Unslotted CSMA-CA with CCA, the ACK wait, one result word per transmitted frame |
-| `amaranth_ieee802154.model` | | numpy golden models: constants, frame building, waveform generator, bit-exact `tx_golden` and `rx_model` |
-| `amaranth_ieee802154.simutil` | | simulator harnesses `run_rx`, `run_tx` |
-| `amaranth_ieee802154.sweep` | | packet error rate sweep on the model: `python -m amaranth_ieee802154.sweep 300` |
+| `amaranth_zigbee.model` | | numpy golden models: constants, frame building, waveform generator, bit-exact `tx_golden` and `rx_model` |
+| `amaranth_zigbee.simutil` | | simulator harnesses `run_rx`, `run_tx` |
+| `amaranth_zigbee.sweep` | | packet error rate sweep on the model: `python -m amaranth_zigbee.sweep 300` |
 
 Provenance: extracted from a private SDR station project, where 11 of these receivers ran at once behind a
 channeliser on an AD9361-based Kintex-7 FPGA board. Status: tested in simulation, gateware bit-exact against the
@@ -31,13 +34,13 @@ PyPI. Depends on [amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI an
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
-pip install -e amaranth-dsp -e "amaranth-ieee802154[test]"
-cd amaranth-ieee802154 && python -m pytest -q -m "not slow"     # 33 tests, under a minute
+pip install -e amaranth-dsp -e "amaranth-zigbee[test]"
+cd amaranth-zigbee && python -m pytest -q -m "not slow"     # 40 tests, several minutes
 ```
 
 ```python
 import numpy as np
-from amaranth_ieee802154 import model, simutil
+from amaranth_zigbee import model, simutil
 
 psdu = model.with_fcs(bytes([0x41, 0x88, 0x2A, 0xCD, 0xAB, 0xFF, 0xFF, 0x34, 0x12]) + b"hello")
 i60, q60 = model.tx_golden(model.ppdu(psdu))         # bit-exact ZigbeeTx output, 60 MS/s
@@ -219,8 +222,8 @@ Yosys estimates, not vendor reports; Yosys 0.72's default `abc9` mapping fails a
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 39 tests, about 3 minutes
-python -m pytest -q -m "not slow"   # 33 tests, under a minute
+python -m pytest -q                 # from this directory: 47 tests
+python -m pytest -q -m "not slow"   # 40 tests, several minutes
 ```
 
 The six `slow` tests (over 10 s each in Amaranth's simulator) run the receiver gateware against the model on

@@ -12,7 +12,7 @@ The receiver's MSK-domain patterns (model.FPAT) are checked against the modulate
 """
 import numpy as np
 
-from amaranth_ieee802154 import model as M
+from amaranth_zigbee import model as M
 
 # IEEE 802.15.4 symbol-to-chip mapping, 2450 MHz O-QPSK: data symbol (decimal) -> chips c0..c31
 STANDARD_CHIPS = [

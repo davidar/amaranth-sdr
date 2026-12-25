@@ -3,8 +3,8 @@ receiver (model and gateware)."""
 import numpy as np
 import pytest
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.simutil import run_rx, run_tx
+from amaranth_zigbee import model as M
+from amaranth_zigbee.simutil import run_rx, run_tx
 
 
 def test_bit_exact_caller_fcs():

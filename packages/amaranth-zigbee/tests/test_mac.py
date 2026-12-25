@@ -1,4 +1,4 @@
-"""Unit tests for amaranth_ieee802154.mac (FrameParse, SrcMatch, MacTx) and ZigbeeRx.energy.
+"""Unit tests for amaranth_zigbee.mac (FrameParse, SrcMatch, MacTx) and ZigbeeRx.energy.
 
 Frames are built field by field from 802.15.4-2006/-2015 (7.2 general MAC frame format, 7.2.2.6 / Table 7-2
 PAN ID compression, 9.4 auxiliary security header); the expected values come from the construction, and the
@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 from amaranth.sim import Simulator
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.mac import (FrameParse, SrcMatch, MacTx, parse_header, result_payload, CMD_SRC_SHORT, CMD_SRC_EXT,
+from amaranth_zigbee import model as M
+from amaranth_zigbee.mac import (FrameParse, SrcMatch, MacTx, parse_header, result_payload, CMD_SRC_SHORT, CMD_SRC_EXT,
                   CMD_SRC_CLEAR, ST_ACKED, ST_NO_ACK, ST_CAF, ST_SENT)
-from amaranth_ieee802154.rx import ZigbeeRx
+from amaranth_zigbee.rx import ZigbeeRx
 from amaranth_dsp.logenc import log_encode_np
 
 PAN, DST, CHILD_SHORT, CHILD_EXT = 0xFACE, 0x0001, 0x2A07, 0xA1B2C3D4E5F60718      # synthetic addresses
@@ -446,7 +446,7 @@ def test_frame_parse_bank_matches_one_frame_parse_per_slot():
     together now and then), random clears (mid-frame too). In every clock, each reader port at a random slot number
     (out-of-range ones included) equals the outputs of that slot's FrameParse, or 0."""
     from amaranth import Module, Signal, Array, ResetInserter, Cat
-    from amaranth_ieee802154.mac import FrameParseBank, FIELDS
+    from amaranth_zigbee.mac import FrameParseBank, FIELDS
     rng = np.random.default_rng(11)
     N = 5
     readers = {"all": tuple(FIELDS), "few": ("ftype", "seq", "fp"), "addr": ("src_mode", "src", "dreq")}

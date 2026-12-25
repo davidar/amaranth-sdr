@@ -20,12 +20,12 @@ jobs:
       - name: Install the packages
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]"
+          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]"
       - name: amaranth-dsp tests
         working-directory: packages/amaranth-dsp
         run: python -m pytest -q
-      - name: amaranth-ieee802154 fast tests
-        working-directory: packages/amaranth-ieee802154
+      - name: amaranth-zigbee fast tests
+        working-directory: packages/amaranth-zigbee
         run: python -m pytest -q -m "not slow"
       - name: amaranth-ble fast tests
         working-directory: packages/amaranth-ble
@@ -76,7 +76,7 @@ jobs:
       - name: Install the packages
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-ieee802154[test]" -e "packages/amaranth-ble[test]"
+          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-ble[test]"
       - name: Formal proofs and specification checks
         env:
           FORMAL_REQUIRE_TOOLS: "1"       # a test skipped for a missing tool fails the job

@@ -20,7 +20,7 @@ and, after the 802.15.4 bank's words, one ADC word (kind 1):
   = value / 49152 (6 * 2^13; the interval holds 6 * 2^L input samples)
 
 Codes are on the scale of the frame RSSI of the same source, so they compare directly:
-- 802.15.4: log_encode(mean of x), the power code amaranth_ieee802154's ZigbeeRx latches (acc >> 6 of its EMA is the mean of x).
+- 802.15.4: log_encode(mean of x), the power code amaranth_zigbee's ZigbeeRx latches (acc >> 6 of its EMA is the mean of x).
 - BLE: BleRx (amaranth_ble.rx), the receiver it was designed with, reports log_encode of an EMA of the CORDIC magnitude, 4 * K * |z| (K = 1.64676, 12 iterations). The
   bank reports log_encode(4K * sqrt(mean of i^2 + q^2)): the rms amplitude, which for a constant-envelope signal (a
   tone, GFSK) is the magnitude. For noise the receiver's mean magnitude is sqrt(pi/4) of the rms, 1.4 codes lower.

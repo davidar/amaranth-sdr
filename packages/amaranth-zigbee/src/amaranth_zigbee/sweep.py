@@ -1,10 +1,10 @@
 """Sensitivity sweep of the bit-exact receiver model (the HDL matches it event for event; see
-test_rx.py). Run: venv/bin/python -m amaranth_ieee802154.sweep [frames per point]"""
+test_rx.py). Run: venv/bin/python -m amaranth_zigbee.sweep [frames per point]"""
 import sys
 
 import numpy as np
 
-from amaranth_ieee802154 import model as M
+from amaranth_zigbee import model as M
 
 
 def per(rng, ecn0, cfo, nframes, length=20, dbfs=-12.0, ppm=0.0):

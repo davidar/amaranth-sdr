@@ -4,8 +4,8 @@ the simulator runs ~3.5k clocks/s and the strobe comes every 4 clocks (12 in the
 import numpy as np
 import pytest
 
-from amaranth_ieee802154 import model as M
-from amaranth_ieee802154.simutil import run_rx
+from amaranth_zigbee import model as M
+from amaranth_zigbee.simutil import run_rx
 
 
 def check(i, q, psdus, spacing=4):

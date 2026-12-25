@@ -4,6 +4,11 @@
 
 First release, split out of a private SDR project.
 
+- Named `amaranth-zigbee` (module `amaranth_zigbee`), like `amaranth-wifi` and `amaranth-ble`; it was first
+  published in the source tree as `amaranth-ieee802154`. The module name `amaranth_ieee802154` is kept as a
+  deprecated alias: importing it warns once with a `DeprecationWarning` and every submodule is the `amaranth_zigbee`
+  module object. The alias is removed in 0.2.0.
+
 - `ZigbeeRx`: non-coherent 2.4 GHz O-QPSK receiver at 10 MS/s with CRC, RSSI, energy and carrier-sense outputs.
 - `ZigbeeRxBank` (`fold`): ZigbeeRx folded onto a channel bank's time-multiplexed bus (`amaranth_dsp.fold`): one
   pipelined receiver with per-bin state in RAM serves every bin, decision for decision equal to one ZigbeeRx per bin,
@@ -15,7 +20,7 @@ First release, split out of a private SDR project.
   clock the same as one FrameParse per slot, including a per-slot clear that stands for a ResetInserter.
 - `FrameParse`, `SrcMatch`, `MacTx`: MAC header parser, source match table for Frame Pending, CSMA-CA with CCA
   and the ACK wait.
-- numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 39 tests, 6 marked slow.
+- numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 47 tests, 7 marked slow.
 - Constants checked against the IEEE 802.15.4 symbol-to-chip table and the standard's worked FCS example.
 - `spec/Fcs.md`: the frame check sequence as a literate Cryptol specification; `crc16_byte` is formally proved
   against it.

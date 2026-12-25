@@ -14,7 +14,7 @@ import pytest
 
 from amaranth_dsp.bandpower import bank_model, CORDIC_K
 from amaranth_dsp.logenc import log_encode_np
-from amaranth_ieee802154 import model as zm
+from amaranth_zigbee import model as zm
 from amaranth_ble import model as bm
 
 

@@ -3,7 +3,7 @@
 What a 2.4 GHz O-QPSK receiver does once its front end has turned the samples into a stream of frequency-sign bits:
 decide which of the 16 symbols each 160-sample stretch carries, and turn the decisions into frames (preamble, SFD,
 PHR, PSDU, FCS). After IEEE Std 802.15.4-2020, sections 12.1 (PPDU format) and 12.2 (O-QPSK modulation and
-spreading), and the receiver of this package (`amaranth_ieee802154.rx`, whose numpy model is `model.rx_model`).
+spreading), and the receiver of this package (`amaranth_zigbee.rx`, whose numpy model is `model.rx_model`).
 
 This file is a literate [Cryptol](https://github.com/GaloisInc/cryptol) module: the code blocks are the
 specification, and `cryptol Frame.md` loads them (try `ppdu [0x05, 0x00]`). The folded receiver `ZigbeeRxBank`

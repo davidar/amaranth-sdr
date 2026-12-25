@@ -71,7 +71,7 @@ def _pfb(kind, exact=False):
 
 
 LOGENC = HERE.parent / "packages" / "amaranth-dsp" / "spec" / "LogEncode.md"
-FCS = HERE.parent / "packages" / "amaranth-ieee802154" / "spec" / "Fcs.md"
+FCS = HERE.parent / "packages" / "amaranth-zigbee" / "spec" / "Fcs.md"
 
 
 def _logenc(w, replace=None):
@@ -248,7 +248,7 @@ def _binstate_entry():
     return {"st": il}, dict(M=30, BW=5, LW=d["LW"], INIT=d["INIT"])
 
 
-FRAME = HERE.parent / "packages" / "amaranth-ieee802154" / "spec" / "Frame.md"
+FRAME = HERE.parent / "packages" / "amaranth-zigbee" / "spec" / "Frame.md"
 
 
 def _layout_defines(layout, widths, init=None):
@@ -276,7 +276,7 @@ def _zbank_entry(which, m=12):
     from amaranth import Shape
     from amaranth.back import rtlil
     from amaranth_dsp.fold import BinState
-    from amaranth_ieee802154.fold import CTL, EVAL
+    from amaranth_zigbee.fold import CTL, EVAL
     layout, widths, init = {"ctl": (CTL, CTL_WIDTHS, {"armed": 1}), "eval": (EVAL, EVAL_WIDTHS, None)}[which]
     st = BinState(layout, m, init=init, name="st")
     il = rtlil.convert(st, name="st", ports=[st.rd_bin, st.rd.as_value(), st.wr_bin, st.wr.as_value(), st.wr_en])
@@ -288,7 +288,7 @@ def _zbank_frame(m=12, replace=None):
     """ZigbeeRxBank cut at clock 13 (every input of its frame machine free, the frame-state RAM's read data from the
     property's one-entry model), and the reference: `frame` of Frame.md as a circuit (or a mutant, with `replace`)."""
     from . import cryptol
-    from amaranth_ieee802154.fold import ZigbeeRxBank, CTL
+    from amaranth_zigbee.fold import ZigbeeRxBank, CTL
     work = Path(_scratch("zbank-frame-"))
     il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
     bw = max(1, (m - 1).bit_length())
@@ -314,7 +314,7 @@ def _zbank_eval(m=12, replace=None):
     from the property's one-entry models) and at its count (clock 12, free: zbank_count proves it), and the
     reference: `evaluateCounted` of Frame.md (or a mutant, with `replace`)."""
     from . import cryptol
-    from amaranth_ieee802154.fold import ZigbeeRxBank, EVAL
+    from amaranth_zigbee.fold import ZigbeeRxBank, EVAL
     work = Path(_scratch("zbank-eval-"))
     il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
     bw = max(1, (m - 1).bit_length())
@@ -356,7 +356,7 @@ def _count_refs(workdir, replace=None):
 def _zbank_count(m=12, replace=None):
     """ZigbeeRxBank with the evaluator and snapshot RAMs' read data cut, and its evaluator's XOR stage and count
     brought out; the references from Frame.md (`masked` from a mutant, with `replace`)."""
-    from amaranth_ieee802154.fold import ZigbeeRxBank, EVAL
+    from amaranth_zigbee.fold import ZigbeeRxBank, EVAL
     work = Path(_scratch("zbank-count-"))
     il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
     d = _layout_defines(EVAL, EVAL_WIDTHS)
@@ -370,7 +370,7 @@ def _zbank_count(m=12, replace=None):
 def _zrx_count(replace=None):
     """ZigbeeRx with its evaluator's snapshot and step registers cut, and its XOR stage and count brought out; the
     references from Frame.md (`masked` from a mutant, with `replace`)."""
-    from amaranth_ieee802154.rx import ZigbeeRx
+    from amaranth_zigbee.rx import ZigbeeRx
     work = Path(_scratch("zrx-count-"))
     il = sby.amaranth_il(ZigbeeRx(), "zrx")
     cut = {"snap": ("snap", 162), "eo": ("eo", 2), "es": ("es", 4)}
@@ -383,7 +383,7 @@ def _zrx_eval(replace=None):
     """ZigbeeRx cut where its evaluator begins (history and the trigger's ingredients free) and at its count (free:
     zrx_count proves it), and the reference: `evaluateCounted` of Frame.md (or a mutant, with `replace`)."""
     from . import cryptol
-    from amaranth_ieee802154.rx import ZigbeeRx
+    from amaranth_zigbee.rx import ZigbeeRx
     work = Path(_scratch("zrx-eval-"))
     il = sby.amaranth_il(ZigbeeRx(), "zrx")
     cut = {"vs": ("vs", 13), "state": ("state", 3), "tgt_ok": ("tgt_ok", 1), "tag": ("tag", 16),
@@ -399,7 +399,7 @@ def _zbank_sched(m=12, gap=11):
     """ZigbeeRxBank with the read data of its per-bin memories cut (so every address the datapath could form is
     possible), and their ports and the pipeline's valid and bin bits brought out (`gap=10`: the failing variant)."""
     from amaranth import Shape
-    from amaranth_ieee802154.fold import ZigbeeRxBank, FRONT, EVAL, CTL
+    from amaranth_zigbee.fold import ZigbeeRxBank, FRONT, EVAL, CTL
     work = Path(_scratch("zbank-sched-"))
     il = sby.amaranth_il(ZigbeeRxBank(m=m), "bank")
     bw = max(1, (m - 1).bit_length())
@@ -454,7 +454,7 @@ def _crc16(replace=None):
     from . import cryptol
     from amaranth import Elaboratable, Module, Signal
     from amaranth.back import rtlil
-    from amaranth_ieee802154.rx import crc16_byte
+    from amaranth_zigbee.rx import crc16_byte
 
     class C16(Elaboratable):
         def __init__(self):

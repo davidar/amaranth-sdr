@@ -1,5 +1,5 @@
-// ZigbeeRxBank (amaranth_ieee802154.fold): its symbol evaluator, one of the 48 candidates per visit, for every bin,
-// against the receiver specification packages/amaranth-ieee802154/spec/Frame.md (Cryptol), function
+// ZigbeeRxBank (amaranth_zigbee.fold): its symbol evaluator, one of the 48 candidates per visit, for every bin,
+// against the receiver specification packages/amaranth-zigbee/spec/Frame.md (Cryptol), function
 // `evaluateCounted`: `evaluate` (which reaches the decision `decide` 48 steps after a trigger: property
 // evaluateDecides there) given the count of the candidate a step is on. zbank_count.sv proves that the bank's count
 // at clock 12 is `candidate` of the snapshot and step read at clock 8; here the count is free, and the claim is

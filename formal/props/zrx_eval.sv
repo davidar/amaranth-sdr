@@ -1,5 +1,5 @@
-// ZigbeeRx (amaranth_ieee802154.rx): its symbol evaluator, the 48 candidates one per clock, against the receiver
-// specification packages/amaranth-ieee802154/spec/Frame.md, function `evaluateCounted`: `evaluate` (which reaches
+// ZigbeeRx (amaranth_zigbee.rx): its symbol evaluator, the 48 candidates one per clock, against the receiver
+// specification packages/amaranth-zigbee/spec/Frame.md, function `evaluateCounted`: `evaluate` (which reaches
 // the decision `decide` 48 steps after a trigger: property evaluateDecides there) given the count of the candidate
 // a step is on. zrx_count.sv proves that the receiver's count is `candidate` of its snapshot and step 4 clocks
 // earlier; here the count is free, and the claim is that those are the specification's snapshot and step.

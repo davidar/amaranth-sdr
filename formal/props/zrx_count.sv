@@ -1,5 +1,5 @@
-// ZigbeeRx (amaranth_ieee802154.rx): the counter of its symbol evaluator against `candidate` of the receiver
-// specification packages/amaranth-ieee802154/spec/Frame.md, which is `count` of `masked`. With the snapshot and the
+// ZigbeeRx (amaranth_zigbee.rx): the counter of its symbol evaluator against `candidate` of the receiver
+// specification packages/amaranth-zigbee/spec/Frame.md, which is `count` of `masked`. With the snapshot and the
 // step registers (offset eo, symbol es) free (every clock, any value):
 //   - the XOR stage holds `masked` of the snapshot and the step {eo, es} of the clock before;
 //   - the popcount gives `count` of the XOR stage 3 clocks earlier.
