@@ -1,0 +1,33 @@
+# Installed from the amaranth-sdr git repository with `pip install -e .` (not published to a package index).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaranth-etherbone"
+version = "0.1.0"
+description = "Etherbone protocol codec, reference slave and SDB tables for Amaranth HDL designs"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David A Roberts" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["amaranth", "hdl", "fpga", "etherbone", "wishbone", "sdb", "litex"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: System :: Networking",
+    "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# "src" lets `python -m pytest` run from a checkout without installing the package.
+pythonpath = ["src"]
+testpaths = ["tests"]
