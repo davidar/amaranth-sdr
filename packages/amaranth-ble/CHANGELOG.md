@@ -40,6 +40,8 @@ First release, split out of a private SDR project.
   length - 4) per START; the ECB registers double as a plain AES-128 block. Three own encrypt-only AES-128 cores with
   the key schedule on the fly (`lut32` 51 clocks per block, `lut128` and `tbox128` 11); `aes128_encrypt` (FIPS-197)
   and `ccm_ref` (RFC 3610, BLE profile) references; the Core specification's encryption sample data as `SAMPLE_*`.
+  The AES-128 cores and `aes128_encrypt` moved to amaranth-crypto (`amaranth_crypto.aes`); `amaranth_ble.ccm` imports
+  them and re-exports the names, and amaranth-ble now depends on amaranth-crypto. The netlists are unchanged.
 - numpy golden models (`rx_model`, `tx_model`, framing, channel emulation) and simulator harnesses.
 - Constants checked against the Bluetooth Core Specification: CRC and whitening shift registers transcribed from
   Vol 6 Part B, channel selection against the sample data of Vol 6 Part C.

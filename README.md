@@ -22,7 +22,8 @@ packages live here, each installable on its own:
   at 16 dB Eb/N0 within ±150 kHz on the bit-exact model), a GFSK modulator with CRC-24 and whitening (the framing also
   on its own, to share amaranth-dsp's GFSK modulator with other framings), data-channel selection: Python
   references for algorithms #1 and #2 and algorithm #2 as a small FSM, and link-layer encryption: an AES-CCM
-  peripheral for a soft CPU that encrypts or decrypts a whole data PDU in place. Depends on amaranth-dsp.
+  peripheral for a soft CPU that encrypts or decrypts a whole data PDU in place. Depends on amaranth-dsp, and on
+  amaranth-crypto for the AES-128 cores.
 - **[amaranth-fx3](packages/amaranth-fx3)**: a bus master for the Cypress/Infineon EZ-USB FX3 GPIF II synchronous
   slave FIFO: four DMA threads become four packet streams inside the FPGA (host to FPGA data and control, FPGA to
   host data and responses), each across its own clock-crossing FIFO, with the packet-multiple padding rule and
@@ -48,7 +49,9 @@ packages live here, each installable on its own:
   rings sampled and XORed, decimation, restart discard, von Neumann output) with the NIST SP 800-90B continuous health
   tests, a bias meter and a per-ring frequency counter; Xilinx LUT rings or a simulation model behind one builder
   function. Also the SP 800-90B helpers used to measure it (cutoffs, estimators, restart check, input files for
-  NIST's assessment tools), and a Kintex-7 measurement in its docs. Independent of the other packages.
+  NIST's assessment tools), and a Kintex-7 measurement in its docs. Also three encrypt-only AES-128 cores with the
+  key schedule on the fly (column-serial in LUTs, one round per clock in LUTs, or T-tables in block RAM) and a
+  FIPS-197 reference; amaranth-ble's AES-CCM peripheral is built on them. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -65,9 +68,9 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
-pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-ble[test]" \
-            -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" \
-            -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-crypto[test]"
+pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" \
+            -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" \
+            -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -79,13 +82,13 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-dsp && python -m pytest -q)                        # 135 tests, about 90 s
 (cd packages/amaranth-zigbee && python -m pytest -q -m "not slow")       # 40 tests, several minutes
 (cd packages/amaranth-zigbee && python -m pytest -q)                     # all 47
-(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 95 tests, about 1.5 minutes
-(cd packages/amaranth-ble && python -m pytest -q)                        # all 97, about 2.5 minutes
+(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 109 tests, about 1.5 minutes
+(cd packages/amaranth-ble && python -m pytest -q)                        # all 112, about 2.5 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
-(cd packages/amaranth-crypto && python -m pytest -q)                     # 19 tests, about 15 s
+(cd packages/amaranth-crypto && python -m pytest -q)                     # 23 tests, about 20 s
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```
 

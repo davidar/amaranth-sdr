@@ -1,7 +1,8 @@
 # amaranth-crypto
 
 A ring-oscillator **true random number generator** with NIST SP 800-90B continuous health tests, in
-[Amaranth HDL](https://amaranth-lang.org/), and the SP 800-90B helpers used to measure it.
+[Amaranth HDL](https://amaranth-lang.org/), and the SP 800-90B helpers used to measure it; and three encrypt-only
+**AES-128 cores** with a FIPS-197 reference.
 
 | Module | Block | What it does |
 |---|---|---|
@@ -11,6 +12,8 @@ A ring-oscillator **true random number generator** with NIST SP 800-90B continuo
 | `amaranth_crypto.sp80090b` | `rct_cutoff`, `apt_cutoff`, `health_tests` | Health-test cutoffs for a claimed min-entropy, and the tests in software exactly as the gateware runs them |
 | | `mcv_entropy`, `markov_entropy`, `serial_corr`, `spectrum_peak`, `restart_test` | Quick estimates and checks on a dump (SP 800-90B 6.3.1, 6.3.3, 3.1.4.3) |
 | | `write_symbols`, `write_restart_matrix` | Input files for NIST's SP800-90B_EntropyAssessment tools (`ea_non_iid`, `ea_iid`, `ea_restart`) |
+| `amaranth_crypto.aes` | `AesCoreLut32`, `AesCoreLut128`, `AesCoreTbox128` | Encrypt-only AES-128, key schedule on the fly (no key memory): column-serial with 4 S-boxes in LUTs (51 clocks per block), one round per clock with 20 S-boxes in LUTs (11), or one round per clock with T-tables in block RAM (11); `CORES` maps "lut32" / "lut128" / "tbox128" to them |
+| | `aes128_encrypt`, `SBOX` | FIPS-197 AES-128 reference in Python, and the S-box the gateware ROMs are built from |
 
 The rings are the only platform-specific part: `RingOscTrng(ring=...)` takes any function that builds one ring
 (`ring(m, index, length, enable) -> output`), and `ring=None` picks `model_ring()` without a platform and
@@ -91,9 +94,45 @@ Vivado notes: check_timing lists the 8 combinational loops (broken by the timer)
 no_clock, and the DRC reports LUTLP-2 "Combinatorial Loop Allowed" warnings; the divider-to-`sync` crossing wants a
 false path (docs section 1).
 
+## AES-128
+
+`amaranth_crypto.aes` has three encrypt-only AES-128 cores with one interface (`AesCoreBase`), all in one `sync`
+domain. Each computes the key schedule as it goes, so the key register is the only key state and there is no
+expanded-key memory. No decryption core: CTR, CCM and the Bluetooth SMP functions need none.
+[amaranth-ble](../amaranth-ble)'s link-layer AES-CCM peripheral (`AesCcm`) is built on them.
+
+| Port | Dir | Width | Meaning |
+|---|---|---|---|
+| `key` | in | 128 | AES-128 key, FIPS-197 byte b in bits [8b+7:8b]; sampled at `start` |
+| `din` | in | 128 | plaintext block, same byte order; sampled at `start` (both may change afterwards) |
+| `start` | in | 1 | one clock: begin a block (ignored unless `ready`) |
+| `ready` | out | 1 | idle |
+| `done` | out | 1 | one clock, `LATENCY` clocks after `start` |
+| `dout` | out | 128 | ciphertext, valid at `done` and held until the next `start` |
+
+| Core | How | Clocks per block (`LATENCY`) | Yosys xc7 estimate |
+|---|---|---|---|
+| `AesCoreLut32` | 4 S-boxes in LUTs, used for the round's key word (clock 0) and then one state column per clock (clocks 1-4) | 51 | 771 LUT, 400 FF |
+| `AesCoreLut128` | 16 + 4 S-boxes in LUTs, one round per clock | 11 | 1,331 LUT, 269 FF |
+| `AesCoreTbox128` | T-tables Te0..3 in 8 RAMB36 (two read ports each), 4 key S-boxes in LUTs, one round per clock | 11 | 842 LUT, 269 FF, 8 RAMB36 |
+
+The numbers are Yosys 0.72 `synth_xilinx -family xc7 -flatten` estimates, not vendor reports. Yosys builds the
+T-tables from about 5,000 LUTs unless they are forced into block RAM with `setattr -set rom_style "block"`. The
+cores have so far run only in simulation, and inside amaranth-ble's `AesCcm` in a simulated soft-CPU system.
+
+```python
+from amaranth_crypto.aes import AesCoreLut32, aes128_encrypt
+
+core = AesCoreLut32()        # drive key / din / start; read dout when done
+assert aes128_encrypt(bytes(range(16)), bytes.fromhex("00112233445566778899aabbccddeeff")).hex() == \
+    "69c4e0d86a7b0430d8cdb78070b4c55a"
+```
+
 ## Tests
 
-`python -m pytest -q`: 19 tests, about 15 s. `tests/test_trng.py` replaces the rings with testbench-driven
+`python -m pytest -q`: 23 tests, about 20 s. `tests/test_aes.py` checks the reference against FIPS-197
+Appendix C.1 and each core in simulation against the reference (that example, then random keys and blocks back to
+back) with its stated latency. `tests/test_trng.py` replaces the rings with testbench-driven
 signals and checks the restart timing, raw words, von Neumann pairs, both health tests against
 `sp80090b.health_tests` at the exact bit, the bias meter and the frequency counter, then the model ring, the Xilinx
 netlist and the platform choice; `tests/test_sp80090b.py` checks the cutoffs against the binomial and the

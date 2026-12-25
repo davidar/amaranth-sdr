@@ -11,7 +11,7 @@ Modules (import them directly):
                  framing, as a symbol stream) + amaranth_dsp.gfsk.GfskMod
     csa          Csa2: channel selection algorithm #2 as a small FSM; Python references csa1, csa2
     ccm          AesCcm: link-layer AES-CCM peripheral for a soft CPU (whole PDU in place, MIC appended/checked) on
-                 one of three AES-128 cores; Python references aes128_encrypt, ccm_ref, ble_nonce
+                 one of three AES-128 cores (amaranth_crypto.aes); Python references aes128_encrypt, ccm_ref, ble_nonce
     model        numpy golden models: framing (preamble, AA, whitening, CRC-24), GFSK generator, channel emulation,
                  bit-exact rx_model and tx_model
     simutil      simulator harnesses run_rx, run_tx, run_tx_frames

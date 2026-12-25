@@ -13,7 +13,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 | `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
-| `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |
+| `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores, from `amaranth_crypto.aes`) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
 | `amaranth_ble.simutil` | | simulator harnesses `run_rx`, `run_tx`, `run_tx_frames` |
 | `amaranth_ble.synth_check` | | Verilog and a Yosys resource count: `python -m amaranth_ble.synth_check OUTDIR` |
@@ -23,14 +23,15 @@ channeliser on an AD9361-based Kintex-7 FPGA board, with one modulator. Status: 
 bit-exact against the numpy models; on that hardware the blocks received advertising and connection traffic from
 commercial devices and carried a full link layer (details and limits under "Status and limitations"). Nothing has
 been measured against reference test equipment. Version 0.1.0, not on PyPI. Depends on
-[amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI and for the modulator's symbol engine (`GfskMod`).
+[amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI and for the modulator's symbol engine (`GfskMod`),
+and on [amaranth-crypto](../amaranth-crypto) for `AesCcm`'s AES-128 cores (`amaranth_crypto.aes`).
 
 ## Quick start
 
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
-pip install -e amaranth-dsp -e "amaranth-ble[test]"
-cd amaranth-ble && python -m pytest -q -m "not slow"     # 88 tests, several minutes
+pip install -e amaranth-dsp -e amaranth-crypto -e "amaranth-ble[test]"
+cd amaranth-ble && python -m pytest -q -m "not slow"     # 109 tests, several minutes
 ```
 
 ```python
@@ -172,6 +173,7 @@ clock after `re`; the full register map is in the module docstring and in [`docs
 | `"lut128"` | 20 S-boxes in LUTs, one round per clock | 11 | ~2,460 LUT, 1,184 FF, 1 RAMB18 | 455 / 449 clocks |
 | `"tbox128"` | T-tables in 8 RAMB36, one round per clock | 11 | ~2,100 LUT, 1,184 FF, 1 RAMB18 + 8 RAMB36 | 455 / 449 clocks |
 
+The cores live in amaranth-crypto (`amaranth_crypto.aes`: `AesCoreLut32`, `AesCoreLut128`, `AesCoreTbox128`).
 All three compute the key schedule on the fly, so the key register is the only key state. Any of them leaves
 most of the 150 µs inter-frame space for the CPU when both directions carry a 251-octet PDU.
 
@@ -227,8 +229,8 @@ inside a complete design.
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 91 tests, about 16 minutes
-python -m pytest -q -m "not slow"   # 88 tests (the fold bench is most of the time either way)
+python -m pytest -q                 # from this directory: 112 tests, about 16 minutes
+python -m pytest -q -m "not slow"   # 109 tests (the fold bench is most of the time either way)
 ```
 
 The `slow` tests run the receiver gateware on a 255-byte PDU and on noise, and the folded receiver against 29

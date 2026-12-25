@@ -390,10 +390,3 @@ def test_verilog_netlist_spec_vectors(core, tmp_path):
         assert status & CS_DONE and (status & CS_MIC_OK if dec else True)
         assert got == want, (dec, got.hex(), want.hex())
 
-
-def test_aes128_reference_fips197():
-    """FIPS-197 Appendix C.1 (AES-128) and the S-box corners."""
-    from amaranth_ble.ccm import SBOX
-    assert aes128_encrypt(bytes(range(16)), bytes.fromhex("00112233445566778899aabbccddeeff")) == \
-        bytes.fromhex("69c4e0d86a7b0430d8cdb78070b4c55a")
-    assert (SBOX[0x00], SBOX[0x01], SBOX[0x53], SBOX[0xFF]) == (0x63, 0x7C, 0xED, 0x16)

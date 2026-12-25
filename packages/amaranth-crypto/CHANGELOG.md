@@ -11,3 +11,6 @@ First release.
 - `sp80090b`: health-test cutoffs for a claimed min-entropy, the health tests in software, MCV / Markov estimates,
   serial correlation, spectrum peak, restart sanity check, and input files for NIST's assessment tools.
 - docs/TRNG_NOTES.md: design, parameter derivation, and a Kintex-7 measurement with NIST's SP800-90B tools.
+- `aes`: three encrypt-only AES-128 cores with the key schedule on the fly (`AesCoreLut32` 51 clocks per block,
+  `AesCoreLut128` and `AesCoreTbox128` 11), the `CORES` table, and the FIPS-197 reference `aes128_encrypt` with its
+  `SBOX`. Moved here from amaranth-ble's `ccm` module unchanged (same names, ports, parameters and netlists).

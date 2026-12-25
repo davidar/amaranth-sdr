@@ -65,6 +65,11 @@ I/O bus), a 251-octet direction took about 3,500 clocks (29 µs) including the c
 
 ## AES cores
 
+The cores live in amaranth-crypto (`amaranth_crypto.aes`: `AesCoreLut32`, `AesCoreLut128`, `AesCoreTbox128`, the
+`CORES` table, `aes128_encrypt` and `SBOX`); `ccm.py` imports them and re-exports the names. Their own tests (FIPS-197
+Appendix C.1 and random blocks per core, against the reference, with the stated latency) are amaranth-crypto's
+`tests/test_aes.py`.
+
 Three encrypt-only AES-128 cores, all computing the key schedule on the fly: there is no expanded-key memory, the
 KEY register is the only key state. Yosys 0.72 `synth_xilinx -family xc7 -flatten`; LUT = LUT1..LUT6, FF = FD*;
 T-tables forced to block RAM with `setattr -set rom_style "block"` (Yosys otherwise builds them from LUTs: about
@@ -93,9 +98,9 @@ Logic depth (Yosys `synth -lut 6; ltp -noff`, generic 6-LUT, not a timing report
 engine's own long path (block index -> byte mask -> CBC input) is cut by a register (`kmask`); the register read
 decode looks at addr[4:0] only (registers alias every 32 words below 0x100) to keep the read multiplexer shallow.
 
-## Tests (`tests/test_ccm.py`, 17 tests, about 30 s; all three cores)
+## Tests (`tests/test_ccm.py`, 16 tests, about 30 s; all three cores)
 
-- `aes128_encrypt` against FIPS-197 Appendix C.1; `ccm_ref` against the specification's sample data (all four packets:
+- `aes128_encrypt` against FIPS-197 Appendix C.1 is in amaranth-crypto's `tests/test_aes.py`. `ccm_ref` against the specification's sample data (all four packets:
   LL_START_ENC_RSP1 / RSP2, LL_DATA1 / LL_DATA2, encrypt and decrypt) and against the `cryptography` package's
   AESCCM (tag length 4) on 300 random vectors, in-process or through a `python3` on PATH that has it; skipped when
   neither has it.
