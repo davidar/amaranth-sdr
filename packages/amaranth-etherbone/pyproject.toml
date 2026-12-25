@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amaranth-etherbone"
 version = "0.1.0"
-description = "Etherbone protocol codec, reference slave and SDB tables for Amaranth HDL designs"
+description = "Etherbone protocol codec, reference slave, gateware record engine and SDB tables for Amaranth HDL designs"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -22,7 +22,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+gateware = ["amaranth[builtin-yosys]>=0.5,<0.6"]     # amaranth_etherbone.slave only
+test = ["pytest>=7", "amaranth[builtin-yosys]>=0.5,<0.6"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
