@@ -1,6 +1,6 @@
 """BLE data-channel selection: Python references for both algorithms, and Csa2, algorithm #2 as a small FSM.
 
-References (Bluetooth Core Specification v5.x, Vol 6 Part B 4.5.8): `csa1` (4.5.8.2), `csa2` with `csa2_prn_e` and
+References (Bluetooth Core Specification v5.4, Vol 6 Part B 4.5.8): `csa1` (4.5.8.2), `csa2` with `csa2_prn_e` and
 `csa2_chan_id` (4.5.8.3). Checked against the specification's sample data for algorithm #2 (Vol 6 Part C 3) in
 tests/test_csa.py; algorithm #1 against hand-computed vectors.
 

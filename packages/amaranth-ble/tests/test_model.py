@@ -4,7 +4,7 @@ import pytest
 
 from amaranth_ble import model as M
 
-# The link-layer constants are checked against the Bluetooth Core Specification v5.x, Vol 6 Part B: the CRC and
+# The link-layer constants are checked against the Bluetooth Core Specification v5.4, Vol 6 Part B: the CRC and
 # whitening by transcribing the shift registers of 3.1.1 and 3.2 position by position (an implementation that shares
 # nothing with model.py's integer form), the preamble and access address order by 2.1.1 and 2.1.2. The specification
 # gives no sample packets for these, so the tests are structural; the on-air check is that the receiver built on

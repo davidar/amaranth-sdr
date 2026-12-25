@@ -516,7 +516,7 @@ agree with ours when fed its own bits. Use the final tables, not the draft.
 
 ### MPDU builders (access point)
 
-- **Beacon** (clause 9.3.3.3). Timestamp, beacon interval 100 TU, then Capability: ESS, short slot, no privacy.
+- **Beacon** (clause 9.3.3.2). Timestamp, beacon interval 100 TU, then Capability: ESS, short slot, no privacy.
   Elements in the order of the body table:
   - SSID (element ID 0).
   - Supported Rates (1): the eight OFDM rates, with 6 Mbit/s basic. The octets are 8C 12 18 24 30 48 60 6C.

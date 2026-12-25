@@ -1,8 +1,9 @@
 """The standard's constants, checked against the standard's own tables and worked examples (copied here as literals
 so the test runs offline):
 
-- IEEE Std 802.15.4-2020, O-QPSK PHY (clause 12), the symbol-to-chip mapping for the 2450 MHz band: 16 data
-  symbols (b0..b3, b0 first) to 32 chips c0..c31 (c0 first). The same table is in every edition since 2003.
+- IEEE Std 802.15.4-2020, O-QPSK PHY (clause 12), the symbol-to-chip mapping for the 2450 MHz band (12.2.5,
+  Table 12-1): 16 data symbols (b0..b3, b0 first) to 32 chips c0..c31 (c0 first). The same table is in every
+  edition since 2003.
 - CRC-16/KERMIT catalogue check value: crc("123456789") = 0x2189 (the FCS is this CRC: reflected 0x1021, init 0).
 - 802.15.4's worked FCS example (ACK frame, MHR bits b0..b23 = 0100 0000 0000 0000 0101 0110,
   FCS r0..r15 = 0010 0111 1001 1110), i.e. bytes 02 00 6A -> FCS E4 79.

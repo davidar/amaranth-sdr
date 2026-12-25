@@ -6,7 +6,7 @@ from amaranth.sim import Simulator
 
 from amaranth_ble.csa import Csa2, csa1, csa2, csa2_chan_id, csa2_prn_e, used_channels
 
-# Core v5.x Vol 6 Part C 3 (channel selection algorithm #2 sample data): access address 0x8E89BED6
+# Core v5.4 Vol 6 Part C 3 (channel selection algorithm #2 sample data): access address 0x8E89BED6
 SPEC_ID = 0x305F
 SPEC_ALL = (1 << 37) - 1                                                  # sample data 1: all 37 channels used
 SPEC_NINE = sum(1 << c for c in (9, 10, 21, 22, 23, 33, 34, 35, 36))      # sample data 2: nine channels used

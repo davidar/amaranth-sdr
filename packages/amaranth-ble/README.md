@@ -234,7 +234,7 @@ sample for sample against `tx_model`, and `tx_model` against a floating-point GF
 holds `BleTx` to clock-by-clock traces (ready, busy, every sample) of the version before its symbol engine moved to
 `amaranth_dsp.gfsk` and the framing became `BleFramer`.
 
-The constants are checked against the Bluetooth Core Specification (v5.x, Vol 6): the CRC and whitening shift
+The constants are checked against the Bluetooth Core Specification (v5.4, Vol 6): the CRC and whitening shift
 registers of Part B 3.1.1 and 3.2, transcribed position by position, for several CRCInit values and all 40
 channel indices; preamble and access address order (Part B 2.1); channel selection #2 against the sample data of
 Part C 3. The specification has no sample packets for the CRC or whitening, so those checks are structural; the

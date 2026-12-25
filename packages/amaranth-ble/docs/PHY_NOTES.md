@@ -76,7 +76,7 @@ behind (60 MS/s in, 4 MS/s out, one sample every 30 clocks at 120 MHz).
    where the CRC starts.
 
 ## What is verified against the specification, and how
-References are to the Bluetooth Core Specification v5.x, Vol 6 (Low Energy Controller).
+References are to the Bluetooth Core Specification v5.4, Vol 6 (Low Energy Controller).
 - **CRC-24** (Part B 3.1.1; poly x^24 + x^10 + x^9 + x^6 + x^4 + x^3 + x + 1, register preset with
   CRCInit, PDU bits LSB first, CRC sent from position 23): `model.crc24_bytes` keeps the register as a
   reflected integer. `tests/test_model.py` transcribes the specification's shift register position by

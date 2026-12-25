@@ -1,6 +1,6 @@
 # Data-channel selection: `csa.py`
 
-References are to the Bluetooth Core Specification v5.x, Vol 6 Part B 4.5.8.
+References are to the Bluetooth Core Specification v5.4, Vol 6 Part B 4.5.8.
 
 ## Python references
 

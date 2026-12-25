@@ -21,8 +21,8 @@ Files:
 | `vaprx/` | Verilator harness: `build.py`, `main.cpp` (words, rx_end events, CCA edges, debug records), `run.py`. |
 | `test_aprx.py`, `test_aprxvit.py`, `test_aprxrot.py` | Tests. Without the slow mark they run the model and the pysim Viterbi (about 1.5 min). With it they run the Verilated RTL. |
 
-The PHY behaviour comes from IEEE Std 802.11-2024 clause 17 (OFDM PHY). Timing comes from clause 19.4.4 (ERP):
-aSIFSTime is 10 µs and aSignalExtension is 6 µs (Table 19-25). The MAC rules come from clause 10. Clause numbers are
+The PHY behaviour comes from IEEE Std 802.11-2024 clause 17 (OFDM PHY). Timing comes from clause 18 (ERP, 18.4.5):
+aSIFSTime is 10 µs and aSignalExtension is 6 µs (Table 18-5). The MAC rules come from clause 10. Clause numbers are
 cited here; no text from the standard is copied.
 
 ## What it does

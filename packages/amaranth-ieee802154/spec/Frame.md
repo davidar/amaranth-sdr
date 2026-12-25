@@ -19,7 +19,7 @@ import Fcs
 
 ## Chips and what the receiver sees of them
 
-Each 4-bit symbol is sent as 32 chips (section 12.2.4, Table 12-1). Symbol 0's sequence is below, chip c0 first
+Each 4-bit symbol is sent as 32 chips (section 12.2.5, Table 12-1). Symbol 0's sequence is below, chip c0 first
 (`sym0 @ j` is chip j). Symbols 1 to 7 are it rotated right by 4 chips per step, and symbols 8 to 15 are symbols 0 to
 7 with every odd-numbered chip inverted.
 
