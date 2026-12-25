@@ -3,8 +3,9 @@
 Modules (import them directly):
 
     rx           BleRx: GFSK receiver, 4 MS/s complex in, dewhitened PDU bytes + CRC check + RSSI out
-    guard        GuardedBleRx: BleRx behind header sanity rules (length per PDU type, AUX-only types on a data
+    guard        GuardedBleRx, guard_rx: BleRx behind header sanity rules (length per PDU type, AUX-only types on a data
                  channel on the advertising access address): impossible frames are cut after 8 or 16 us
+    header       the header rules without Amaranth: tables, Python references, header_cut (host-side models)
     fold         BleRxBank: one pipelined receiver serving every bin of a 30-bin channel bank (a folded BleRx,
                  per-bin state in RAM), event for event and clock for clock equal to one (Guarded)BleRx per bin
     tx           BleTx: GFSK modulator, PDU bytes in, 60 MS/s complex out (CRC and whitening added) = BleFramer (the

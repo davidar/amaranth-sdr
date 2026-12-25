@@ -1,6 +1,9 @@
 """GuardedBleRx: BleRx behind the header rules (guard.py), one channel at a time."""
 import numpy as np
 import pytest
+from amaranth import *
+from amaranth.lib import wiring
+from amaranth.lib.wiring import In, Out
 from amaranth.sim import Simulator
 
 from amaranth_ble import model as M
@@ -167,3 +170,89 @@ def test_ext_option():
     off, on = il(aux_ext=False), il()
     assert "ehl" not in off and "ehl" in on
     assert il(aux_only=False) != off
+
+
+# ---- header.py (the rules without Amaranth) and guard_rx (the rules around a BleRx in another component) --------
+
+def test_header_module_needs_no_amaranth():
+    """amaranth_ble.header imports nothing from Amaranth (host software uses it); guard re-exports its names."""
+    import subprocess, sys
+    code = ("import sys, amaranth_ble.header as h; assert not any(n.split('.')[0] == 'amaranth' for n in sys.modules);"
+            "print(h.header_cut(bytes([7, 0]), adv=False))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "(1, True)"
+    from amaranth_ble import guard, header
+    assert guard.header_cut is header.header_cut and guard.ADV_LEN is header.ADV_LEN
+
+
+def test_header_cut_predicts_the_receiver():
+    """header_cut gives every frame's fate on a data channel on the advertising access address, on a connection's
+    access address and on an advertising channel, as GuardedBleRx decodes it."""
+    from amaranth_ble.header import header_cut
+    rng = np.random.default_rng(31)
+    aux = [ext_pdu(7, 6, 0x18, ad=bytes(10)), bytes([7, 0]), ext_pdu(7, 30, 0x00, length=10)[:12],
+           ext_pdu(7, 5, 0x30, ad=bytes(8)), M.make_pdu(rng, 12, 0x43), M.make_pdu(rng, 20, 0x40),
+           M.make_pdu(rng, 40, 0x47)]
+    adv = [M.make_pdu(rng, 12, 0x03), M.make_pdu(rng, 13, 0x03), M.make_pdu(rng, 20, 0x09)]
+
+    def fate(p, cut):
+        return (p[:2 + p[1]], 1, 0, 0) if cut is None else (p[:cut[0] + 1], 0, 1, int(cut[1]))
+    for pdus, kw, model in [(aux, dict(ch=5, adv=0, max_len=30), dict(adv=False, max_len=30)),
+                            (aux, dict(ch=5, adv=0, aa=0x50654E5D, ci=0x6B3C1A, max_len=30),
+                             dict(adv=False, max_len=30, on_adv_aa=False)),
+                            (adv, dict(ch=37, adv=1), dict(adv=True))]:
+        bk = {k: kw[k] for k in ("aa", "ch", "ci") if k in kw}
+        i, q = bursts(rng, pdus, **bk)
+        assert run(i, q, **kw) == [fate(p, header_cut(p, **model)) for p in pdus]
+
+
+class _FixedDataChannel(wiring.Component):
+    """A component with its own port set around guard_rx: data rule fixed when building, no `adv` port, the
+    advertising-access-address flag as an input."""
+    def __init__(self):
+        from amaranth_ble.rx import BleRx
+        self.rx = BleRx()
+        super().__init__({"i_in": In(signed(16)), "q_in": In(signed(16)), "stb_in": In(1),
+                          "access_address": In(32, init=M.AA_ADV), "channel_index": In(6, init=37),
+                          "crc_init": In(24, init=0x555555), "max_len": In(8, init=251), "on_adv_aa": In(1, init=1),
+                          "data": Out(8), "stb": Out(1), "sof": Out(1), "eof": Out(1), "crc_ok": Out(1),
+                          "rssi": Out(16), "aborted": Out(1), "aborted_type": Out(1)})
+
+    def elaborate(self, platform):
+        from amaranth_ble.guard import guard_rx
+        m = Module()
+        m.submodules.rx = self.rx
+        guard_rx(m, self.rx, self, adv=False, on_adv_aa=self.on_adv_aa, aux_only=True, aux_ext=True)
+        return m
+
+
+def test_guard_rx_with_a_fixed_channel_kind():
+    """guard_rx(adv=False) in a component of its own decodes like GuardedBleRx(adv 0), and builds no advertising
+    rule (no adv register, no length table); on_adv_aa low = a connection's channel: no type rule."""
+    rng = np.random.default_rng(41)
+    pdus = [ext_pdu(7, 6, 0x18, ad=bytes(10)), M.make_pdu(rng, 20, 0x40), ext_pdu(7, 5, 0x30, ad=bytes(8))]
+    i, q = bursts(rng, pdus)
+    want = run(i, q, ch=5, adv=0)
+    for flag, exp in ((1, want), (0, [(p, 1, 0, 0) for p in pdus])):
+        dut = _FixedDataChannel(); sim = Simulator(dut); sim.add_clock(1 / 120e6); frames = []
+
+        async def drive(ctx, flag=flag):
+            ctx.set(dut.channel_index, 5); ctx.set(dut.on_adv_aa, flag)
+            for a, b in zip(i, q):
+                ctx.set(dut.i_in, int(a)); ctx.set(dut.q_in, int(b)); ctx.set(dut.stb_in, 1)
+                await ctx.tick(); ctx.set(dut.stb_in, 0); await ctx.tick().repeat(29)
+            await ctx.tick().repeat(60)
+
+        async def watch(ctx):
+            cur = None
+            async for v in ctx.tick().sample(dut.sof, dut.stb, dut.data, dut.eof, dut.crc_ok, dut.aborted,
+                                             dut.aborted_type):
+                sof, stb, data, eof, ok, ab, abt = v[2:]
+                if sof: cur = bytearray()
+                if stb and cur is not None: cur.append(data)
+                if eof and cur is not None:
+                    frames.append((bytes(cur), ok, ab, abt)); cur = None
+        sim.add_testbench(drive); sim.add_testbench(watch, background=True); sim.run()
+        assert frames == exp
+    il = rtlil.convert(_FixedDataChannel(), name="g")
+    assert "\\adv " not in il and "\\ok_adv" not in il

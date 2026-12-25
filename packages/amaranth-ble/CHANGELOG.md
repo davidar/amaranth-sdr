@@ -18,6 +18,14 @@ First release, split out of a private SDR project.
   zero length, an Extended Header Length beyond the payload, or flags naming more fields than it end the frame after
   octet 1, 2 or 3 (a type abort), the checks a receiving link layer makes before it parses the header (Python
   reference `aux_ext_ok`). `aux_ext=False` builds the earlier receiver exactly; `BleRxBank` takes the same option.
+- `header.py`: the header rules' tables and Python references (`adv_len_ok`, `aux_type_ok`, `aux_ext_ok`,
+  `ext_hdr_need`) without Amaranth, and `header_cut(pdu, adv, ...)`: what a guarded receiver does with a PDU (delivered
+  whole, or cut after octet k by the length or the type rules), for host software that models the receiver.
+  `guard.py` re-exports them.
+- `guard_rx(m, rx, io, adv=..., ...)` (`guard.py`): the header rules around a `BleRx` inside a component with its own
+  port set; `adv` is a 1-bit value (as `GuardedBleRx`'s port) or `True` / `False` to fix the channel's rule when
+  building, and the "on the advertising access address" flag is any 1-bit value (`GuardedBleRx` compares the access
+  address). `GuardedBleRx` is built from it (same logic, proved equivalent with Yosys).
 - `BleRxBank` (`fold.py`): one pipelined receiver for every bin of a 30-bin channel bank, the per-bin state of a
   `BleRx` kept in RAM (`amaranth_dsp.fold`); unrolled CORDIC, the 40-tap correlator computed in parallel by an exact
   integer rewriting of `BleRx`'s sums, one multiplier. Per bin the same syncs, bytes, ends, CRC verdicts and RSSI

@@ -9,7 +9,8 @@ runs stand for the gateware. Neither block uses a multiplier.
 |---|---|---|
 | [`spec/Link.md`](spec/Link.md) | | The link layer as a specification to read and run (literate Cryptol): whitening, CRC-24, packet layout, the receiver after sync. `BleRx` is formally proved against it (`formal/`, `blerx_link`) |
 | `amaranth_ble.rx` | `BleRx` | GFSK receiver: 4 MS/s complex in, dewhitened PDU bytes, CRC check, RSSI out |
-| `amaranth_ble.guard` | `GuardedBleRx` | `BleRx` behind header sanity rules: a frame whose PDU type or length is impossible on its channel ends at that byte (with `aborted`), so false syncs in noise cost 8-16 µs instead of up to 2 ms |
+| `amaranth_ble.guard` | `GuardedBleRx`, `guard_rx` | `BleRx` behind header sanity rules: a frame whose PDU type or length is impossible on its channel ends at that byte (with `aborted`), so false syncs in noise cost 8-16 µs instead of up to 2 ms |
+| `amaranth_ble.header` | `header_cut`, tables | the same rules in plain Python (no Amaranth): what a guarded receiver does with a PDU |
 | `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
@@ -105,9 +106,17 @@ the secondary advertising channel's PDU types (3, 5, 7, 8) and cuts anything els
 `aux_ext` (`None` = follow `aux_only`, so on by default), the same channels also check the extended header of types
 7 and 8 the way a receiving link layer does before parsing it: a length of 0, an Extended Header Length beyond the
 payload, or flags naming more fields than that length cut the frame after the octet that shows it (octet 1, 2 or
-3), reported as a type abort. `aux_ext=False` builds exactly the receiver of the earlier versions. The
+3), reported as a type abort. `aux_ext=False` builds the receiver of the earlier versions. The
 rules and their sources (Core Specification Vol 6 Part B 2.3) are in `guard.py`'s docstring. An abort is an
 ordinary end of frame with a bad CRC, so a consumer that ignores `aborted` still sees every frame end.
+
+`guard_rx(m, rx, io, adv=..., on_adv_aa=None, aux_only=False, aux_ext=False)` elaborates the same rules around a
+`BleRx` inside a component of your own whose ports carry `BleRx`'s names plus `max_len`, `aborted` (and
+`aborted_type`): `adv` is a 1-bit value or `True` / `False` (only that channel kind's rule is built), and
+`on_adv_aa` is whatever tells you the channel is on the advertising access address (e.g. a slot table's flag instead
+of a 32-bit compare per receiver). `GuardedBleRx` is built from it. The tables, the Python references and
+`header_cut(pdu, adv, ...)` (what a guarded receiver does with a PDU) are in `amaranth_ble.header`, which does not
+import Amaranth, for host-side models.
 
 ### `BleRxBank(m=30, hmax=4, cp_min=1600, caa_min=9000, guard=True, aux_only=True, aux_ext=None)`
 
