@@ -34,7 +34,7 @@ transport is VITA 49-derived and uses header bits 25/24 as start/end of burst (s
 | VITA 49.2 Lua | right | right | right | right | header right; application words walked as CIF words (tool assumption) |
 | DIFI Lua | ignored (not DIFI) | ignored | ignored | ignored | ignored |
 | DIFI certify | data parse assumes the DIFI prologue | | **raises** "Packet size 60 does not match expected size 108" (stops the run instead of reporting noncompliance) | | |
-| gr-difi | reads the payload from byte 28 (DIFI prologue): first 2 samples lost, timestamps garbage; **reads 16-bit components in host order** | not supported | behaviour 0 throws (size not 108); 1/2 pass data; 3 drops all | garbage (as data) | |
+| gr-difi | reads the payload from byte 28 (DIFI prologue): first 2 samples lost, timestamps garbage; **reads 16-bit components in host order** (little-endian on x86; the departure is gr-difi's, see below) | not supported | behaviour 0 throws (size not 108); 1/2 pass data; 3 drops all | garbage (as data) | |
 | SoapyVITA49 dump | header + timestamps | "ci12 link-efficient" | RF, rate, gain, format right; **IF band offset not reported** | right, UTC sanity check | "context did not decode" |
 | SoapyVITA49 `readStream` (CS16) | samples exact, time from the counter | right (the 12-bit values, i.e. the sample with its low 4 bits cleared) | rate, frequency, gain picked up | samples exact, time in ns from UTC | |
 | libvrt | right | right | every field right | right | right |
@@ -62,13 +62,22 @@ Version + context + 4 data packets, sc16 and sc12, TSI 1:
 | vita49-rs | every packet right, byte-identical re-serialisation, version packet's CIF1 decoded |
 | vrtigo | every packet parses, context fields right |
 | SoapyVITA49 | dump: class ID, every context field right; version packet "context did not decode"; `readStream`: samples exact, time from UTC |
-| gr-difi | 1424 of 1424 samples, timestamps right, version packet recognised and ignored; **components byte-swapped** (host-order reading, the same limitation as above) |
+| gr-difi | 1424 of 1424 samples, timestamps right, version packet recognised and ignored; **components byte-swapped** (host-order reading: gr-difi's departure from every other DIFI implementation, see below) |
 
 ## Tool limitations found (not followed by this package)
 
-- gr-difi reads 16-bit sample components in host byte order (memcpy, little-endian on x86) and does not normalise;
-  DIFI's own checker and VITA read them big-endian. This package writes big-endian only; a gr-difi receiver needs the
-  fix on its side.
+- gr-difi (330dd7f) moves 16-bit sample components in host byte order both ways: its source unpacks them with
+  `memcpy` into `int16_t` (lib/difi_source_cpp_impl.h `unpack_16`) and its sink packs them the same way
+  (lib/difi_sink_cpp_impl.cc `pack_T`), so two gr-difi blocks agree with each other and put little-endian samples on
+  the wire on x86. Everything else on the DIFI side reads and writes big-endian: the consortium's own certification
+  tools (DIFI-Certification `certify_sink.py` packs 16-bit as `>i2` and 12-bit MSB first, `certify_source.py` unpacks
+  `>i2`, DIFI_101_Tutorial.md does both), and libvrt, vita49-rs, vrtigo, SoapyVITA49 and the Wireshark dissectors
+  agree for VRT. The consortium's example captures (Example1-3, and the gr-difi capture in the dissector's tests) are
+  8-bit or 12-bit, where gr-difi either has no byte order to get wrong (8-bit) or no support (12-bit), which is how a
+  gr-difi-to-gr-difi link with 8-bit hardware captures never shows the swap. Settled by that consensus (the standards
+  were not consulted): big-endian is the format and this package writes nothing else; a gr-difi receiver of 16-bit
+  data from any other DIFI source needs a byte swap on its side (measured: scripts in the interop rig feed the same
+  64 samples both ways; gr-difi reproduces them exactly only when they are sent little-endian).
 - DIFI-Certification raises an exception on a well-formed non-DIFI context packet instead of reporting it
   noncompliant. Its context construct reads the reference level from [31:16] of its word and the gain stages in the
   reverse order (marked TODO in its source); libvrt, Wireshark, gr-difi and this package use [15:0] (VITA's layout).
