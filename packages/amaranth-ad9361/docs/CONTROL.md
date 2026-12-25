@@ -8,6 +8,7 @@ and other gateware can share the chip without stepping on each other.
 |---|---|---|---|
 | `SpiMaster` | `amaranth_ad9361.spi` | `sync` (a bus clock independent of the radio) | Batched SPI: tagged messages of ops in, one reply per message out; a snoop tap of completed writes; an optional background poll |
 | `GpioAtr` | `amaranth_ad9361.gpio` | `sync` | The two chains' front-end bytes from ATR state registers, with an optional transmit permit |
+| `RxGainSnoop`, `GainXfer`, `RxGainPath` | `amaranth_ad9361.rxgain` | `sync` in, any domain out | The receive gain index the host last wrote, recovered from the SPI snoop and carried to another clock domain |
 
 All are plain `Elaboratable`s whose ports are attributes; the docstrings list every port. Parameters default to the
 values of the first board the blocks ran on (an AD9361 at 60 MS/s with a 100 MHz bus clock).
@@ -95,3 +96,32 @@ byte) are forced to 0 unless the selected state is a permitted transmit state (`
 `hold_ok`). The permits come from outside: the block only makes sure no value can power the amplifiers without one.
 
 Cost (Yosys `synth_xilinx`, permit on): 64 LUT, 16 FF.
+
+## 3. RxGainSnoop, GainXfer, RxGainPath
+
+Logic that reports received power (an RSSI for a MAC, a calibration) needs the receive gain the host set. The host
+sets a manual gain by writing the receiver's full-table gain index register; `RxGainSnoop` recovers it from the
+`SpiMaster` snoop instead of asking the host to write it twice.
+
+`RxGainSnoop(reg, mode_shift)` ("sync"): `value` = `{valid, index[6:0]}`.
+
+| event (single-byte writes only) | effect |
+|---|---|
+| `reg` (0x10C Rx2, 0x109 Rx1) | index = data[6:0], seen |
+| 0x0FA (gain control mode) | manual = (data[mode_shift+1:mode_shift] == 0); an AGC mode makes valid drop until manual again (the index last written then holds again, as on the chip) |
+| 0x000 with bit 0 or 7 (soft reset), or `resetb` low | value 0, manual |
+
+valid = seen and manual. `RX_GAIN_REGS` maps receiver 1 / 2 to (register, shift). Not seen: writes that bypass the
+master (a bit-banged port), multi-byte writes (send the index as a single-byte op), gain changes by the chip's gain
+control pins.
+
+`GainXfer(width, i_domain, o_domain)`: a word crossing by a toggle handshake. The sender holds a copy (stable while a
+transfer is in flight) and toggles `req`; `req` crosses through two flops; the receiver loads the copy on the toggle
+and returns `ack` through two flops. A new transfer starts whenever the last one is acknowledged, changed or not, so
+the receiver re-converges by itself after either domain's reset, and the value it shows is always one the sender held
+whole. `amaranth.lib.cdc` has no word crossing of this kind; it lives here because its only user is the gain path
+(and this package does not depend on amaranth-dsp outside the `tx` extra).
+
+`RxGainPath(o_domain, rx)`: both, `value_sync` in "sync" and `value` in `o_domain`.
+
+Cost (Yosys `synth_xilinx`, one path): 15 LUT, 32 FF.

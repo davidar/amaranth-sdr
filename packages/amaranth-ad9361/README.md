@@ -18,7 +18,8 @@ path's over-long or starved bursts and caps its duty) and `HostWdt` (a latched h
 
 On the control side, `amaranth_ad9361.spi.SpiMaster` (a batched SPI master for the chip's register port, with a snoop
 tap of completed writes and a background poll) and `amaranth_ad9361.gpio.GpioAtr` (automatic transmit/receive control
-of the front-end GPIO, with a transmit permit) let gateware share the chip with the host. See "Control-side blocks"
+of the front-end GPIO, with a transmit permit) let gateware share the chip with the host; `amaranth_ad9361.rxgain`
+recovers the receive gain the host set from the SPI traffic. See "Control-side blocks"
 below.
 
 | Module | Block | What it does |
@@ -35,6 +36,7 @@ below.
 | | `HostWdt` | Host-liveness watchdog: trips after a silent interval, latched until re-armed |
 | `amaranth_ad9361.spi` | `SpiMaster` | Batched SPI to the AD9361 (and a mode-0 device on a second select): tagged messages, one reply each, a snoop tap of completed writes, a background register poll |
 | `amaranth_ad9361.gpio` | `GpioAtr` | Front-end GPIO of two chains from ATR state registers, with an optional transmit permit on the amplifier enables |
+| `amaranth_ad9361.rxgain` | `RxGainPath` | The manual gain index the host last wrote to a receiver (with an AGC/reset-aware valid bit), from the SPI snoop, in another clock domain (`RxGainSnoop` + `GainXfer`) |
 
 The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
 interface from the AD9361 documentation and an internal behavioural specification, summarised in
@@ -215,6 +217,10 @@ path must be gated by it. docs/TX.md states exactly what each one guarantees and
 - `GpioAtr(permit=False, tx_en_mask=None)`: `fe0`/`fe1` from `idle`/`rx`/`tx`/`fdx`/`manual` and `ctl`
   (`ATR_HOLD`, `ATR_RX_ON`, `ATR_MANUAL_ON`, `ATR_FROM_PHY`, `ATR_FROM_TXIQ`), the two sources' activity, `swap` and
   `kill`; with `permit=True` the `tx_en_mask` bits stay off unless a permitted transmit state is selected.
+- `RxGainPath(o_domain="fast", rx=2)`: `wr_stb`/`wr_word` from `SpiMaster`'s snoop and `resetb` in, `value` =
+  `{valid, index[6:0]}` in `o_domain` (and `value_sync`). Single-byte writes of the receiver's gain register (0x10C
+  Rx2, 0x109 Rx1) set the index; an AGC mode in 0x0FA makes it invalid until manual again; a soft or pin reset clears
+  it. `GainXfer(width, i_domain, o_domain)` is the toggle-handshake word crossing it uses.
 
 ```python
 from amaranth_ad9361.spi import SpiMaster, spi_write, spi_read
