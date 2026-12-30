@@ -20,7 +20,7 @@ jobs:
       - name: Install the packages
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]"
+          python -m pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]" -e "packages/amaranth-lora[test]"
       - name: amaranth-dsp tests
         working-directory: packages/amaranth-dsp
         run: python -m pytest -q
@@ -45,6 +45,9 @@ jobs:
       - name: amaranth-vrt tests
         working-directory: packages/amaranth-vrt
         run: python -m pytest -q
+      - name: amaranth-lora fast tests
+        working-directory: packages/amaranth-lora
+        run: python -m pytest -q -m "not slow"
       - name: amaranth-wifi fast tests
         working-directory: packages/amaranth-wifi
         run: python -m pytest -q -m "not slow and not air"

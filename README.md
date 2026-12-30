@@ -57,6 +57,10 @@ packages live here, each installable on its own:
   12-bit link-efficient packing, whole-chunk drops the timestamps account for, context packets in order with the
   data) with hooks for whatever carries them, and the Python codec that builds and parses the same bytes, extension
   context packets and a loss tracker. Independent of the other packages.
+- **[amaranth-lora](packages/amaranth-lora)**: LoRa PHY written from a clean-room specification: a gateware receiver and
+  transmitter (SF 7 to 12, explicit and implicit header, low data rate optimisation, the long interleaving of LR11x0
+  radios), the integer model they match value for value, and a numpy modem for recorded baseband that agrees symbol
+  for symbol with gr-lora_sdr's transmitter. Independent of the other packages.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -75,7 +79,8 @@ against reference test equipment. Version 0.1.0 of each; not on PyPI.
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
 pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" \
             -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" \
-            -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]"
+            -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]" \
+            -e "packages/amaranth-lora[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -95,6 +100,8 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
 (cd packages/amaranth-crypto && python -m pytest -q)                     # 23 tests, about 20 s
 (cd packages/amaranth-vrt && python -m pytest -q)                        # 22 tests, about 3 minutes
+(cd packages/amaranth-lora && python -m pytest -q -m "not slow")         # 357 tests, about 7 minutes
+(cd packages/amaranth-lora && python -m pytest -q)                       # all 370; the 13 slow ones add about 25 minutes
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```
 

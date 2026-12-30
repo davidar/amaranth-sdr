@@ -1,0 +1,51 @@
+{
+ "source": "gr-lora_sdr (tapparelj/gr-lora_sdr, run as a black box) encoded and modulated the payload; the chirp ids below were read off its noise-free output",
+ "sf": 12,
+ "bw_hz": 125000,
+ "ldro": true,
+ "preamble": 8,
+ "sync_word": 18,
+ "sync_chirp_ids": [
+  8,
+  16
+ ],
+ "header": {
+  "length": 9,
+  "cr_field": 4,
+  "crc": true,
+  "long_interleaving": false
+ },
+ "payload_hex": "ca6817ff4484310cb7",
+ "chirp_ids": [
+  2321,
+  1789,
+  221,
+  2305,
+  1145,
+  3529,
+  4045,
+  3077,
+  2929,
+  3385,
+  2481,
+  753,
+  3201,
+  1881,
+  2073,
+  3593,
+  157,
+  113,
+  3997,
+  3017,
+  993,
+  1797,
+  645,
+  1473
+ ],
+ "channel": {
+  "samples_per_chip": 4,
+  "cfo_hz": 150.0,
+  "snr_db": 0.0,
+  "seed": 5
+ }
+}
