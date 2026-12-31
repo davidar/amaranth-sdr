@@ -12,6 +12,10 @@ First release.
   takeover, sc12 and UTC build options, batching, and the `Framing` hooks (bare packets by default). The 4-bit packet
   count is kept per packet stream (packet type, stream ID), as VITA 49 defines it; `LossTracker` checks it the same
   way.
+- `stream`, sc12 builds: the payload sum of an sc16 chunk was a signed sum in the generated Verilog (an unsigned
+  adder on two signed wires, printed bare by Yosys' `write_verilog`), so in hardware the checksum handed to the
+  framing was wrong for every chunk with a mixed-sign sample; the simulator did not show it. The writer's sample
+  wires are unsigned now, and a test scans the RTLIL of every build option for that shape.
 - `read`: a tolerant reader for VITA 49 packets from other sources (class ID, any TSI / TSF, trailer, any CIF0
   field); `codec.parse` stays strict.
 - `difi`: DIFI 1.2.1 sample-count profile packets (data, 27-word context, version), passing DIFI-Certification.

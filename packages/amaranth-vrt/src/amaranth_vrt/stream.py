@@ -256,7 +256,13 @@ class VrtStream(Elaboratable):
         m.submodules.meta = meta = AsyncFIFO(width=MW, depth=MD, w_domain="fast", r_domain="sync")
 
         # ============================================================ writer (fast)
-        stb = Signal(); si = Signal(signed(16)); sq = Signal(signed(16))
+        # si / sq: the selected source's rails as plain 16-bit patterns, on purpose not signed. The writer only
+        # sums them as unsigned half words and slices them, and a signed wire is a hazard in generated Verilog:
+        # Yosys' write_verilog prints an unsigned cell bare, so with two whole signed wires as operands the sum
+        # reads `si + sq`, which Verilog evaluates as signed (sign-extended to 17 bits): the payload sum of a
+        # chunk is then off by one for each sample whose rails differ in sign. The simulator runs the RTLIL
+        # meaning and does not show it (tests: test_no_unsigned_operator_on_whole_signed_wires).
+        stb = Signal(); si = Signal(16); sq = Signal(16)
         with m.Switch(self.src):
             for k in range(self.n_src):
                 with m.Case(k):
@@ -305,9 +311,6 @@ class VrtStream(Elaboratable):
         retune = Signal()
         room = Signal()
         m.d.comb += room.eq((dfifo.w_level <= room_thr) & (meta.w_level < MD - 1))
-        # payload in the network byte view: the big-endian components are summed as they are
-        pi = Signal(16); pq = Signal(16)
-        m.d.comb += [pi.eq(si), pq.eq(sq)]
         last_s = Signal()
         m.d.comb += last_s.eq((n + 1 >= effc) | (~self.cont & (left == 1)))   # >=: a smaller cap mid-chunk closes it
 
@@ -324,7 +327,7 @@ class VrtStream(Elaboratable):
             # the sample's share of the packed payload's 16-bit sum: a 24-bit item I[11:0] Q[11:0] at an even position
             # in the item stream fills one half word and the top byte of the next, at an odd position the low byte of
             # one and the next whole half word (codec.sc12_pack)
-            i12 = si.as_unsigned()[4:16]; q12 = sq.as_unsigned()[4:16]
+            i12 = si[4:16]; q12 = sq[4:16]
             c_even = Signal(17); c_odd = Signal(17); c12 = Signal(17)
             m.d.comb += [c_even.eq(Cat(q12[8:12], i12) + Cat(C(0, 8), q12[0:8])),
                          c_odd.eq(i12[4:12] + Cat(q12, i12[0:4])),
@@ -353,9 +356,11 @@ class VrtStream(Elaboratable):
                 with m.If(n == 0):
                     m.d.fast += c_f12.eq(f12_now)
                 m.d.fast += lastc.eq(c12)
-                m.d.comb += s_new.eq(Mux(n == 0, 0, acc) + Mux(f12_c, c12, pi + pq))
+                # sc16: the big-endian components are summed as they are (the network byte view)
+                m.d.comb += s_new.eq(Mux(n == 0, 0, acc) + Mux(f12_c, c12, si + sq))
             else:
-                m.d.comb += s_new.eq(Mux(n == 0, 0, acc) + pi + pq)
+                # the big-endian components are summed as they are (the network byte view)
+                m.d.comb += s_new.eq(Mux(n == 0, 0, acc) + si + sq)
             m.d.fast += [acc.eq(s_new), n.eq(n + 1)]
             with m.If(~self.cont):
                 m.d.fast += left.eq(left - 1)

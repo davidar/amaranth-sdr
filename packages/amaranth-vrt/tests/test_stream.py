@@ -2,6 +2,8 @@
 timestamps continuous; FIFO overflow -> whole chunks lost, gap count and timestamp jump agree; context cadence (start,
 brk, src change, request, period, takeover); no consumer -> discarded and counted; the runtime packet-size cap; sc12
 and UTC options; the framing hooks (a small length-prefix container with a checksum)."""
+import re
+
 import numpy as np
 import pytest
 from amaranth import *
@@ -315,3 +317,74 @@ def test_options_off_identical_and_combinations_differ():
     texts = {(sc12, utc): il(sc12=sc12, utc=utc) for sc12 in (False, True) for utc in (False, True)}
     assert texts[False, False] == il()
     assert len(set(texts.values())) == 4
+
+
+# ---- generated Verilog: no unsigned operator on whole signed wires ---------------------------------------------
+_EXTENDING = {"$add", "$sub", "$mul", "$and", "$or", "$xor", "$xnor"}
+_ALWAYS = {"$lt", "$le", "$gt", "$ge", "$div", "$mod", "$divfloor", "$modfloor"}
+
+
+def unsigned_cells_on_signed_wires(il):
+    """Cells of RTLIL text `il` that Verilog would evaluate differently from RTLIL once Yosys' write_verilog has
+    printed them: an unsigned cell (A_SIGNED 0) prints its operands bare, and when every operand is a whole wire
+    declared signed, Verilog takes the expression as signed: operands are sign-extended to the result width and
+    comparisons are signed. Returns [(cell type, operand wires, src attribute)]."""
+    hits = []
+    for mod in il.split("\nmodule ")[1:]:
+        signed = {m[1]: int(m[0]) for m in re.findall(r"^\s*wire width (\d+)(?: (?:input|output|inout) \d+)? +signed (\S+)$",
+                                                      mod, re.M)}
+        for src, ctype, body in re.findall(r'(?:attribute \\src "([^"]*)"\s+)?cell (\$\w+) \S+\n(.*?)\n\s*end\n', mod, re.S):
+            par = {k: int(v) for k, v in re.findall(r"parameter \\(\w+) (\d+)$", body, re.M)}
+            con = dict(re.findall(r"connect \\(\w+) (.+)$", body, re.M))
+            if par.get("A_SIGNED", 1) or par.get("B_SIGNED", 0) or "A" not in con:
+                continue
+
+            def whole(port):        # the operand is one whole signed wire
+                m = re.fullmatch(r"(\S+)(?: \[(\d+):0\])?", con.get(port, "").strip())
+                return bool(m) and m[1] in signed and (m[2] is None or int(m[2]) == signed[m[1]] - 1)
+            wa, wb, wy = par.get("A_WIDTH", 0), par.get("B_WIDTH"), par.get("Y_WIDTH", 0)
+            if wb is None or ctype in ("$shl", "$shr"):                     # unary, or a shift (the left operand rules)
+                bad = whole("A") and wy > wa and ctype in ("$not", "$neg", "$pos", "$shl", "$shr")
+            elif not (whole("A") and whole("B")):
+                bad = False
+            elif ctype in _ALWAYS:
+                bad = True
+            elif ctype in ("$eq", "$ne"):
+                bad = wa != wb
+            else:
+                bad = ctype in _EXTENDING and max(wa, wb, wy) > min(wa, wb)
+            if bad:
+                hits.append((ctype, (con["A"], con.get("B")), src))
+    return hits
+
+
+def test_scan_finds_an_unsigned_sum_of_signed_wires():
+    """The scan itself: an unsigned 17-bit sum and an unsigned comparison of two signed 16-bit ports are found; the
+    same operators on unsigned ports, and signed operators, are not."""
+    class Top(Elaboratable):
+        def __init__(self, shape):
+            self.a = Signal(shape); self.b = Signal(shape); self.s = Signal(17); self.lt = Signal(); self.t = Signal(signed(17))
+
+        def elaborate(self, platform):
+            m = Module()
+            m.d.comb += [self.s.eq(self.a.as_unsigned() + self.b.as_unsigned()),
+                         self.lt.eq(self.a.as_unsigned() < self.b.as_unsigned()), self.t.eq(self.a + self.b)]
+            return m
+
+    def il(shape):
+        t = Top(shape)
+        return rtlil.convert(t, ports=[t.a, t.b, t.s, t.lt, t.t])
+    assert sorted(h[0] for h in unsigned_cells_on_signed_wires(il(signed(16)))) == ["$add", "$lt"]
+    assert unsigned_cells_on_signed_wires(il(16)) == []
+
+
+def test_no_unsigned_operator_on_whole_signed_wires():
+    """Every build option: no cell of the stream is an unsigned operator on whole signed wires (the payload sum of an
+    sc16 chunk was one in sc12 builds: `si + sq` in the Verilog, a signed sum, so the checksum of every chunk with a
+    mixed-sign sample was wrong in hardware while the simulator, which runs the RTLIL meaning, passed)."""
+    for sc12 in (False, True):
+        for utc in (False, True):
+            d = VrtStream(sc12=sc12, utc=utc, n_src=4)
+            ports = [d.o_data, d.o_last, d.o_valid, d.o_ready, d.enable, d.cont, d.src, d.fmt, d.chunk, d.nburst,
+                     d.time] + d.src_i + d.src_q + d.src_stb
+            assert unsigned_cells_on_signed_wires(rtlil.convert(d, ports=ports)) == [], (sc12, utc)
