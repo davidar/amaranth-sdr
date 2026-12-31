@@ -12,7 +12,6 @@ runs stand for the gateware. Neither block uses a multiplier.
 | `amaranth_ble.guard` | `GuardedBleRx`, `guard_rx` | `BleRx` behind header sanity rules: a frame whose PDU type or length is impossible on its channel ends at that byte (with `aborted`), so false syncs in noise cost 8-16 µs instead of up to 2 ms |
 | `amaranth_ble.header` | `header_cut`, tables | the same rules in plain Python (no Amaranth): what a guarded receiver does with a PDU |
 | `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
-| `amaranth_ble.framer` | `GfskFramer`, `frame_model`, `whitening` | Other GFSK framings behind `BleRx`'s sync search (its `raw` input and `bit` output): whitening by a settable LFSR (BLE's, PN9), bit order, fixed length or a length field; bytes out, CRC left to the consumer. Simulation only so far |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
 | `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores, from `amaranth_crypto.aes`) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |

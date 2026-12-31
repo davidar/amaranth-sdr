@@ -4,6 +4,12 @@
 
 First release, split out of a private SDR project.
 
+- `gfsk_rx`: `gfsk_front`, the GFSK demodulator and sync search that amaranth-ble's `BleRx` is built on (CORDIC,
+  symbol-integrated discriminator, serial correlator, slicer), with a 16-bit sync word as an option; `GfskSync`, the front end
+  as a block; `GfskFramer`, framing set by inputs (whitening LFSR, bit order, fixed length or a length field; no CRC);
+  `GfskRx`, the two behind a `TunableDdc`, with midpoint samples for symbol rates of half a DDC rate (1 Mbit/s from 60 MS/s).
+  Checked on modulated packets in the CC1101 / CC2500 family's format and on a frame with 8 preamble bits and a 16-bit sync,
+  at BLE's modulation index only.
 - `Ddc`: whole-MHz oscillator, order-4 CIC, serial symmetric FIR; `design_taps` for 802.15.4 (10 MS/s) and BLE
   (4 MS/s) channels.
 - `Premix`: whole-MHz shift of the 60 MS/s window.

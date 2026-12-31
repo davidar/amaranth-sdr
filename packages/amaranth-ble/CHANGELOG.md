@@ -9,12 +9,8 @@ First release, split out of a private SDR project.
   An `abort` input gives up on the frame being received (no eof after that clock) and returns to sync search without disturbing the
   sample ring, for callers that check a frame as it arrives, e.g. an impossible length byte. It is ignored while
   searching, including in the clock that commits a sync (where it used to leave a sof with no frame behind).
-  `raw` / `bit` / `bit_stb`: the sliced bits after a sync for another framer, and an input that keeps the block from
-  ending the frame by BLE's length byte. With `raw` low nothing changes (the proofs hold it low).
-- `GfskFramer` (`framer.py`): framing set by inputs for GFSK packets that are not BLE, fed from `BleRx`'s `bit`
-  output: whitening LFSR (mask and seed; BLE's and the CC2500 family's PN9 given by `whitening()`), bit order, fixed
-  length or a length field (offset, mask, addend, maximum). No CRC. Checked against its model, against BLE's own
-  framing, and behind `BleRx` on a modulated CC2500-format packet (BLE's modulation index only).
+  Its demodulator and sync search are `amaranth_dsp.gfsk_rx`'s front end, built into the block (the netlist is the one it
+  was); GFSK packets that are not BLE are that package's business (`GfskSync`, `GfskFramer`, `GfskRx`).
 - `GuardedBleRx` (`guard.py`): `BleRx` behind header sanity rules after Core Specification Vol 6 Part B 2.3: on an
   advertising channel the length must fit the PDU type (unknown types abort), on a data channel it must not exceed
   `max_len`, and on a data channel on the advertising access address only AUX PDU types (3, 5, 7, 8) are accepted

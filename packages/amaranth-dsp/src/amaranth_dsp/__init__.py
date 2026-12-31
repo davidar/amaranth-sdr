@@ -13,6 +13,8 @@ Modules (import them directly; nothing is imported here, so `import amaranth_dsp
     bandpower  BankPower, BandMon: per-bin power accumulators and an ADC rail counter, reported as tagged words
     gfsk       GfskMod: 2-FSK / GFSK modulator, bits in, constant-envelope I/Q out (run-time rate and deviation as
                options) + gauss_pulse, inc_rom, cos_table, bit-exact gfsk_model, gfsk_float
+    gfsk_rx    GfskRx: GFSK receiver for any carrier in the band, framing set by inputs = TunableDdc + GfskSync (demodulator,
+               sync word of 32 or 16 bits) + GfskFramer; gfsk_front (what BleRx is built on), frame_model, whitening
     slotcount  SlotCounters: per-slot event counters (one LUT RAM word per slot, a one-slot-per-clock scanner),
                vector or tagged events, read through the scanner's write-back stream
     logenc     log_encode: 8-bit log code, 8 codes per octave of power (gateware and numpy)

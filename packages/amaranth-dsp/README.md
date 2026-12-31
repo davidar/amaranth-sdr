@@ -25,6 +25,7 @@ bit for bit.
 | `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
 | `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
 | `amaranth_dsp.gfsk` | `GfskMod` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation |
+| `amaranth_dsp.gfsk_rx` | `GfskRx`, `GfskSync`, `GfskFramer`, `gfsk_front` | GFSK reception that is not one protocol's: demodulator with a search for 8 preamble bits and a sync word of 32 or 16 bits, a framer set by inputs (whitening, bit order, fixed length or a length field), and both behind a `TunableDdc` (any carrier in the band, symbol rate a quarter or half of the DDC's) |
 | `amaranth_dsp.ppstime` | `PpsTime`, `StampAnchor` | UTC seconds + sample ticks for every sample, disciplined by a GPS PPS (arm at the next edge, measured samples per second, flywheel in holdover), beside a sample counter that is never stepped; `PpsModel` event model |
 
 Provenance: extracted from a private SDR station project, where these blocks fed 40 receivers at once on an

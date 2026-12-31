@@ -10,7 +10,7 @@ module blerx_budget (input clk);
   (* anyseq *) reg stb_in; (* anyseq *) reg [15:0] i_in, q_in;
   wire [7:0] data; wire stb, sof, eof, crc_ok; wire [15:0] rssi;
   wire crun, run, swr1, swr, laste;
-  blerx dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .stb_in(stb_in), .raw(1'b0), .access_address(32'h8E89BED6),
+  blerx dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .stb_in(stb_in), .access_address(32'h8E89BED6),
     .channel_index(6'd37), .crc_init(24'h555555), .data(data), .stb(stb), .sof(sof), .eof(eof), .crc_ok(crc_ok),
     .rssi(rssi), .crun_o(crun), .run_o(run), .swr1_o(swr1), .swr_o(swr), .lastE_o(laste));
   reg [7:0] since = 8'hff;                     // clocks since the last strobe (saturating)
