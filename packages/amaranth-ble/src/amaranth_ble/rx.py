@@ -53,6 +53,10 @@ class BleRx(wiring.Component):
             "sof": Out(1), "eof": Out(1), "crc_ok": Out(1),
             "rssi": Out(16),
             "abort": In(1),      # give up on the frame being received: back to sync search at once, no eof after this clock
+            # For other GFSK framings (framer.py): the sliced bits after a sync, before dewhitening, and `raw`, which
+            # keeps this block from ending the frame by BLE's length byte (it then runs until `abort`; data / stb /
+            # eof / crc_ok mean nothing meanwhile). With `raw` low the block is the BLE receiver described above.
+            "raw": In(1), "bit": Out(1), "bit_stb": Out(1),
         })
 
     def elaborate(self, platform):
@@ -112,6 +116,8 @@ class BleRx(wiring.Component):
         # Configuration is registered locally: it comes from a far-away register in the top level.
         aa = Signal(32, init=AA_ADV); chn = Signal(6, init=37); ci = Signal(24, init=0x555555)
         m.d.sync += [aa.eq(self.access_address), chn.eq(self.channel_index), ci.eq(self.crc_init)]
+        raw = Signal()
+        m.d.sync += raw.eq(self.raw)
         a0 = aa[0]
 
         k = Signal(range(21)); run = Signal(); valid_run = Signal()
@@ -237,6 +243,7 @@ class BleRx(wiring.Component):
         with m.If(swr & ~searching & (sph == tgt_ph)):
             m.d.sync += [bv.eq(1), braw.eq(s > dc)]
 
+        m.d.comb += [self.bit.eq(braw), self.bit_stb.eq(bv & ~searching)]
         with m.If(bv & ~searching):
             db = Signal()
             m.d.comb += db.eq(braw ^ wl[6])
@@ -251,9 +258,9 @@ class BleRx(wiring.Component):
                     m.d.sync += [self.data.eq(byte), self.stb.eq(1), bytecnt.eq(bytecnt + 1)]
                     with m.If(bytecnt == 1):
                         m.d.sync += length.eq(byte)
-                        with m.If(byte == 0):
+                        with m.If((byte == 0) & ~raw):
                             m.d.sync += in_crc.eq(1)
-                    with m.Elif((bytecnt >= 2) & (bytecnt == length + 1)):
+                    with m.Elif((bytecnt >= 2) & (bytecnt == length + 1) & ~raw):
                         m.d.sync += in_crc.eq(1)
             with m.Else():
                 mm = db ^ crc[0]

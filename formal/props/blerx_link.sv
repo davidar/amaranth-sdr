@@ -8,6 +8,7 @@
 // sliced bit bv/braw become free inputs, so the claims hold for ANY bit stream and ANY sync timing the
 // front end could produce (a sound over-approximation for these safety properties). The user's `abort` is free
 // as well (any clock, in a packet or not), and goes to the specification's `abort`.
+// `raw` is held low: with it high the block leaves BLE framing to another block (framer.py) and the claims do not apply.
 // Claims, every clock:
 //   - the specification's invariant `valid` holds (the length and CRC counters stay in bounds), and sof never
 //     comes inside a packet;
@@ -23,7 +24,7 @@ module blerx_link (input clk);
   // internal state, exposed only to state the induction lemmas (hw state == specification state in a packet)
   wire [23:0] h_crc; wire [6:0] h_wl; wire [7:0] h_sr, h_len; wire [2:0] h_bit; wire [8:0] h_byte;
   wire [4:0] h_ccnt; wire h_mism;
-  blerx dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .stb_in(stb_in), .access_address(aa),
+  blerx dut (.clk(clk), .rst(1'b0), .i_in(i_in), .q_in(q_in), .stb_in(stb_in), .raw(1'b0), .access_address(aa),
     .channel_index(chn), .crc_init(ci), .data(data), .stb(stb), .sof(sof), .eof(eof), .crc_ok(crc_ok),
     .rssi(rssi), .abort(abort), .dec_i(dec_i), .ok1_i(ok1_i), .gt_i(gt_i), .bv_i(bv_i), .braw_i(braw_i),
     .searching_o(searching), .in_crc_o(in_crc), .crc_o(h_crc), .wl_o(h_wl), .sr_o(h_sr), .bitcnt_o(h_bit),
