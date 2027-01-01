@@ -27,7 +27,7 @@ packages live here, each installable on its own:
 - **[amaranth-fx3](packages/amaranth-fx3)**: a bus master for the Cypress/Infineon EZ-USB FX3 GPIF II synchronous
   slave FIFO: four DMA threads become four packet streams inside the FPGA (host to FPGA data and control, FPGA to
   host data and responses), each across its own clock-crossing FIFO, with the packet-multiple padding rule and
-  any-length packets. Implemented from the written protocol spec in its docs; pin-level FX3 model bench and a bounded
+  any-length packets, those longer than a DMA buffer at full rate too. Implemented from the written protocol spec in its docs; pin-level FX3 model bench and a bounded
   model check of the bus contract ship with it. Independent of the other packages.
 - **[amaranth-ad9361](packages/amaranth-ad9361)**: the FPGA side of the AD9361 data port for Xilinx 7-series, in
   CMOS mode (dual port, full duplex, DDR; 1R1T and 2R2T at run time, deriving the radio sample clock from DATA_CLK,
@@ -101,7 +101,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-zigbee && python -m pytest -q)                     # all 47
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 109 tests, about 1.5 minutes
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 112, about 2.5 minutes
-(cd packages/amaranth-fx3 && python -m pytest -q)                        # 27 tests, about a minute (Icarus bench, formal and CDC checks when the tools are present)
+(cd packages/amaranth-fx3 && python -m pytest -q)                        # 41 tests, about two minutes (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second

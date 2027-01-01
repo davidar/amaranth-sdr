@@ -12,6 +12,9 @@ control) and two to it (data and responses), each across its own clock-crossing 
 | | `BusMaster` | The bus state machine alone: round-robin arbitration, burst and single-word reads, writes with the USB packet-multiple padding rule |
 | | `OutPath`, `InPath` | Host -> FPGA and FPGA -> host paths: local store, clock-crossing FIFO, framing checker, packers |
 | | `FrameChecker`, `PacketStore`, `Packer`, `Unpacker` | The parts, usable on their own |
+| `amaranth_fx3.longpackets` | `LongPacketSlaveFifo` | The block with a data IN thread for packets of any length, many FX3 buffers long included, at full rate (32-bit streams) |
+| | `BufferGateStore` | That thread's store: opens when it holds the rest of the current FX3 buffer, or a whole packet |
+| `amaranth_fx3.mixed` | `MixedFlatSlaveFifo32` | Flat ports like `FlatSlaveFifo32`: the data threads 64-bit and length-framed, the second pair plain 32-bit packet streams on the bus clock (`generate()` writes it) |
 
 Implemented from the written specification in [docs/PROTOCOL.md](docs/PROTOCOL.md) (built on Infineon's documents),
 which ships with the package, and verified by the unit tests, the pin-level FX3 model bench and the bounded model
@@ -67,6 +70,26 @@ forwarded clock is usually needed to meet the FX3's datasheet output timing.
 **Throughput**: up to one 32-bit word per bus clock per transaction (400 MB/s at 100 MHz), less arbitration and
 address settling. Sustained rates depend on the FX3 firmware's DMA buffer count: with two buffers per thread, a
 stream sharing an IN thread with many tiny packets is limited by buffer switching (docs/PROTOCOL.md section 2).
+
+## Long packets and mixed framing
+
+`InPath` holds an IN packet until it is whole, so a packet longer than its store leaves about one word per arbitration
+round. `BufferGateStore(buffer_words, depth)` opens as soon as it holds the words still missing from the FX3's current
+buffer, so each buffer is written in one burst and PKTEND comes only with the packet's last word. Its source runs on the
+bus clock. `LongPacketSlaveFifo` is the whole block around it; it was made for the NTBs of a USB CDC-NCM function (up to 64 KiB;
+see [amaranth-ncm](../amaranth-ncm)), but does not look inside a packet. Against the FX3 model it keeps the bus above
+0.95 words per clock with packets of 32 and 64 KB. A packet whose last, partly filled buffer ends on a multiple of the
+USB packet size still gets the pad word: avoid that length if the host must see the exact size.
+
+`MixedFlatSlaveFifo32` carries two kinds of traffic: threads 0/1 as in `FlatSlaveFifo32`, threads 2/3 as 32-bit streams
+with one packet per FX3 buffer towards the FPGA (`nout_*`) and whole packets towards the host (`nin_*`, up to `nin_depth`
+words). `nin_level` shows how full the IN store is.
+
+```sh
+python -m amaranth_fx3.mixed fx3_slave_fifo32_mixed.v
+```
+
+`BufferGateStore` and `MixedFlatSlaveFifo32` have run on the board below; `LongPacketSlaveFifo` as a whole only in simulation.
 
 ## Board example
 
