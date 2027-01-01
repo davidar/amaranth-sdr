@@ -786,16 +786,24 @@ class ApProc(wiring.Component):
         is_used = used_bin[y_bin]
         u = uidx_of_bin[y_bin]
         neg = Array(C(int(v), 1) for v in LTF_NEG)[u]
+        # |Y|^2 is registered before it is summed: the FFT's output memory, the two multipliers, their sum and the
+        # 52-bit accumulator in one clock were 7.1 ns of logic alone on a Kintex-7 (-2) at 120 MHz. The sums are read
+        # three clocks or more after the last bin (LT3 waits for the FFT, then LP0 / LP1), so one clock later is free.
+        sq = Signal(47); sq_q = Signal(47); sq_s = Signal(); sq_d = Signal()
+        m.d.comb += sq.eq(y_r * y_r + y_i * y_i)
+        m.d.sync += [sq_q.eq(sq), sq_s.eq(0), sq_d.eq(0)]
+        with m.If(sq_s):
+            m.d.sync += s2.eq(s2 + sq_q)
+        with m.If(sq_d):
+            m.d.sync += d2.eq(d2 + sq_q)
         with m.If(y_v & ~w_mode & is_used):
-            sq = Signal(47)
-            m.d.comb += sq.eq(y_r * y_r + y_i * y_i)
             with m.If(~y_frame):
                 hrv_ = Mux(neg, -y_r, y_r); hiv_ = Mux(neg, -y_i, y_i)
                 m.d.comb += [hw_.addr.eq(u), hw_.data.eq(Cat(hrv_[:HW], hiv_[:HW])), hw_.en.eq(1)]
-                m.d.sync += [s2.eq(s2 + sq),
+                m.d.sync += [sq_s.eq(1),
                              hor.eq(hor | (hrv_[:HW] ^ hrv_[HW - 1].replicate(HW)) | (hiv_[:HW] ^ hiv_[HW - 1].replicate(HW)))]
             with m.Else():
-                m.d.sync += d2.eq(d2 + sq)
+                m.d.sync += sq_d.eq(1)
         # |H18|^2 pass
         wp_u = Signal(7); wp_rv = Signal(); wp_ud = Signal(6); wp_hr = Signal(signed(18)); wp_hi = Signal(signed(18))
         wp_v2 = Signal(); wp_u2 = Signal(6); wp_v3 = Signal(); wp_u3 = Signal(6); wp_cnt = Signal(7)
@@ -973,7 +981,7 @@ class ApProc(wiring.Component):
             with m.State("MULD"):
                 dbg(DBG_E, e_sfo)
                 m.d.sync += [ph_t1.eq(mul_acc), f_base.eq(t), f_off.eq(t1), f_inc.eq(inc),
-                             f_ph0.eq(mul_acc), f_clipen.eq(1), zfill_on.eq(0), s2.eq(0), d2.eq(0), hor.eq(0),
+                             f_ph0.eq(mul_acc), f_clipen.eq(1), zfill_on.eq(0), s2.eq(0), d2.eq(0), hor.eq(0), sq_s.eq(0), sq_d.eq(0),
                              d_k.eq(0)]
                 m.d.comb += fft_reset.eq(1)
                 m.next = "LT0"
