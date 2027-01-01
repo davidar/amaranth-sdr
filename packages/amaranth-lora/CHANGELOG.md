@@ -9,6 +9,7 @@ First release.
   that LR11x0 and SX128x radios send, with symbol counts equal to the SX1276 datasheet's formula.
 - `tx`, `rx`, `modem`: waveform synthesis at any sample rate and a float numpy receiver for recorded baseband
   (detection, carrier and timing offset, sampling drift, several frames per capture), SF 7 to 12, any bandwidth.
+- `gateware.fit`: `SlowRx` and `TxPlayer`, for a design clock much faster than the LoRa channel.
 - `frames`: Meshtastic and MeshCore air-frame fields (no decryption).
 - `fixed`: the integer model the gateware is compared with, value for value.
 - `gateware`: `LoraRx` and `LoraTx` (Amaranth 0.5), a run-time-sized streaming FFT, and the receive bit chain.

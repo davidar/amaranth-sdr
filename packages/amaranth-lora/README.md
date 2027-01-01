@@ -39,6 +39,11 @@ I/Q. Ports, the algorithm, the decisions beyond the specification and the cost a
 [docs/GATEWARE_NOTES.md](docs/GATEWARE_NOTES.md). Yosys counts for a Xilinx 7-series target: the receiver is about
 6.5k LUT and 32 DSP48 at `sf_max=7`, 9.4k LUT, 52 DSP48 and 32 RAMB36 at `sf_max=12`; the transmitter about 1k LUT.
 
+In a design whose clock is much faster than the channel (a 60 MS/s radio), `amaranth_lora.gateware.fit` has the two
+pieces that were needed on hardware: `SlowRx` runs the receiver under a clock enable so its long logic paths get
+several clock periods, and `TxPlayer` interpolates the transmitter's samples up to the converter's rate. Its module
+text describes the receive chain in front (down-converter, holding register, enable).
+
 The receiver needs at least 8 clocks per input sample. It has no sampling-frequency-offset tracking, so long frames
 at large clock offsets are an open item.
 

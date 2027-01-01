@@ -6,6 +6,7 @@ Amaranth blocks for a LoRa (chirp spread spectrum) receiver and transmitter, in 
 |---|---|
 | `lorarx.py` | `LoraRx`: complex int16 at 2 samples/chip in, frames out (acquisition, CFO/timing, symbols, bit chain) |
 | `loratx.py` | `LoraTx`: payload bytes in, constant-envelope int16 I/Q out at 2^os_log samples/chip |
+| `fit.py` | `SlowRx` (LoraRx under a clock enable, with the multicycle constraint text), `TxPlayer` (LoraTx's samples interpolated up to a fast DAC rate); the receive chain they ran in |
 | `fft.py` | `Fft`: streaming radix-2 SDF DIF FFT with a run-time size (2^sf_min .. 2^sf_max) |
 | `decode.py` | `LoraDecode`: receive bit chain on stored chirp ids (header, de-interleaving, Hamming, de-whitening, CRC) |
 | `bitchain.py` | shared combinational pieces (Gray, CRC byte step, Hamming encode/decode, header checksum) |
