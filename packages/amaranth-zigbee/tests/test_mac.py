@@ -591,3 +591,103 @@ def test_ack_filter_frame_version_2_layouts():
     # FC bit 8 on a 2006 frame is reserved, not suppression: the 2006 layout still applies
     f = bytearray(ack_data_frame(9, 0x1234, 0xBEEF)); f[1] |= 0x01
     assert run_ack_filter(bytes(f)) == {"ack": 1, "seq": 9}
+
+
+# ---- AckFilterBank: the filter for a folded receiver bank ------------------------------------------------------------
+
+def _ack_frames(rng, n, pan, short, ext):
+    """Headers that exercise AckFilter: random frame control (all versions, address modes, compression, seq
+    suppression), destination PAN ours / broadcast / other, destination address ours / broadcast / other."""
+    out = []
+    for _ in range(n):
+        fc = int(rng.integers(0, 1 << 16))
+        if rng.random() < 0.6:
+            fc = (fc & ~0x7) | int(rng.choice([1, 3]))            # data / command mostly
+        if rng.random() < 0.7:
+            fc |= 1 << 5                                          # AR
+        b = bytearray(fc.to_bytes(2, "little"))
+        if not ((fc >> 12) & 3 == 2 and fc & (1 << 8)):
+            b.append(int(rng.integers(256)))
+        b += int(rng.choice([pan, pan, 0xFFFF, int(rng.integers(1 << 16))])).to_bytes(2, "little")
+        dmode = (fc >> 10) & 3
+        if dmode == 3:
+            b += int(rng.choice([ext, ext, int(rng.integers(1 << 63))])).to_bytes(8, "little")
+        else:
+            b += int(rng.choice([short, short, 0xFFFF, int(rng.integers(1 << 16))])).to_bytes(2, "little")
+        b += bytes(int(v) for v in rng.integers(0, 256, int(rng.integers(0, 14))))
+        out.append(bytes(b[:int(rng.integers(1, len(b) + 1))]) if rng.random() < 0.3 else bytes(b))
+    return out
+
+
+def test_ackfilterbank_matches_one_ackfilter_per_slot():
+    """AckFilterBank(5) against five AckFilter, each behind a ResetInserter on its clear bit: the same tagged
+    events (one main-lane event per clock, each slot's eof on its own lane one clock after its last byte, random CRC
+    verdicts and enables, random clears mid-frame). In the clock of every eof the bank's ack / seq / ack_req equal
+    that slot's AckFilter's, and the bank never acks without an eof."""
+    import numpy as np
+    from amaranth import Module, ResetInserter
+    from amaranth.sim import Simulator
+    from amaranth_zigbee.mac import AckFilterBank
+    rng = np.random.default_rng(5)
+    N, PAN, SHORT, EXT = 5, 0x1234, 0xBEEF, 0x0102030405060708
+    m = Module()
+    m.submodules.bank = bank = AckFilterBank(N)
+    refs = []
+    for s in range(N):
+        af = AckFilter()
+        m.submodules[f"ref{s}"] = ResetInserter(bank.clear[s])(af)
+        m.d.comb += [af.sof.eq(bank.m_sof & (bank.m_slot == s)), af.stb.eq(bank.m_stb & (bank.m_slot == s)),
+                     af.data.eq(bank.m_data), af.eof.eq(bank.e_eof & (bank.e_slot == s)), af.crc_ok.eq(bank.e_crc_ok),
+                     af.enable.eq(bank.e_enable), af.pan.eq(bank.pan), af.short.eq(bank.short), af.ext.eq(bank.ext)]
+        refs.append(af)
+    T = 40000
+    plan = [[] for _ in range(N)]
+    for s in range(N):
+        t = int(rng.integers(0, 40))
+        for f in _ack_frames(rng, 2000, PAN, SHORT, EXT):
+            if t >= T:
+                break
+            plan[s].append((t, "sof", 0))
+            for k, byte in enumerate(f):
+                t += int(rng.integers(3, 12))
+                plan[s].append((t, "stb", byte, k == len(f) - 1))
+            t += int(rng.integers(5, 120))
+    bad, n_ack = [], [0]
+
+    async def bench(ctx):
+        ctx.set(bank.pan, PAN); ctx.set(bank.short, SHORT); ctx.set(bank.ext, EXT)
+        heads, last, eof_next = [0] * N, [-10] * N, None
+        for clk in range(T):
+            ctx.set(bank.m_sof, 0); ctx.set(bank.m_stb, 0); ctx.set(bank.e_eof, 0)
+            if eof_next is not None:
+                ctx.set(bank.e_slot, eof_next); ctx.set(bank.e_eof, 1)
+                ctx.set(bank.e_crc_ok, int(rng.random() < 0.8)); ctx.set(bank.e_enable, int(rng.random() < 0.8))
+            e_now, eof_next = eof_next, None
+            ready = [s for s in range(N) if heads[s] < len(plan[s]) and plan[s][heads[s]][0] <= clk
+                     and clk - last[s] >= 3 and s != e_now]
+            if ready:
+                s = ready[int(rng.integers(len(ready)))]
+                ev = plan[s][heads[s]]; heads[s] += 1; last[s] = clk
+                ctx.set(bank.m_slot, s); ctx.set(bank.m_data, ev[2] if ev[1] == "stb" else int(rng.integers(256)))
+                ctx.set(bank.m_sof, ev[1] == "sof"); ctx.set(bank.m_stb, ev[1] == "stb")
+                if ev[1] == "stb" and ev[3]:
+                    eof_next = s
+            clr = 0
+            for s in range(N):
+                if rng.random() < 0.002:
+                    clr |= 1 << s
+            ctx.set(bank.clear, clr)
+            if e_now is not None:
+                r = refs[e_now]
+                got = (ctx.get(bank.ack), ctx.get(bank.seq), ctx.get(bank.ack_req))
+                want = (ctx.get(r.ack), ctx.get(r.seq), ctx.get(r.ack_req))
+                n_ack[0] += want[0]
+                if got != want and len(bad) < 10:
+                    bad.append((clk, e_now, got, want))
+            elif ctx.get(bank.ack) and len(bad) < 10:
+                bad.append((clk, "ack without eof"))
+            await ctx.tick()
+
+    sim = Simulator(m); sim.add_clock(1 / 120e6); sim.add_testbench(bench); sim.run()
+    assert not bad, bad
+    assert n_ack[0] > 50, n_ack

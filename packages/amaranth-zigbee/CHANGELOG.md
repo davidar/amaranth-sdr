@@ -24,6 +24,13 @@ First release, split out of a private SDR project.
   and the ACK wait.
 - numpy golden models (`tx_golden`, `rx_model`), simulator harnesses and a PER sweep; 51 tests, 7 marked slow.
 - Constants checked against the IEEE 802.15.4 symbol-to-chip table and the standard's worked FCS example.
+- `enhack`: `EnhAck`, the Enhanced ACK of 802.15.4-2015 built inside the turnaround (header capture and walk, the ACK
+  with security header, CSL IE and per-peer IE bytes, the CSL phase and CCM* MIC-32 written at the grant), and
+  `CslSchedule`; `enhack_model`, the same in plain Python. New dependency: amaranth-crypto (the AES core).
+- `mac.AckFilterBank`: `AckFilter` for a folded receiver bank (one filter, per-slot state in LUT RAM), checked
+  against one `AckFilter` per slot.
+- `timedtx`: `TimedTx` (a frame sent at a sample time, optional CCA before it, the ACK wait after it) and
+  `EnergyDetect` (peak energy per selected channel over a duration).
 - `spec/Fcs.md`: the frame check sequence as a literate Cryptol specification; `crc16_byte` is formally proved
   against it.
 - `spec/Frame.md`: the receiver after its front end as a literate Cryptol specification (frequency-sign patterns,

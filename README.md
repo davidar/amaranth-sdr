@@ -16,7 +16,9 @@ packages live here, each installable on its own:
   and Zigbee. A non-coherent receiver with one multiplier (under 1 % PER at about 5 dB Ec/N0 with ±200 kHz offset,
   on the bit-exact model), a half-sine modulator, and the lower-MAC pieces an OpenThread radio co-processor needs
   from its radio: MAC header parser, source-match table for Frame Pending, unslotted CSMA-CA with CCA, and the ACK
-  wait. Depends on amaranth-dsp.
+  wait; for 802.15.4-2015 (Thread 1.2 and later) the Enhanced ACK built inside the turnaround with its CCM* MIC and
+  CSL IE, the CSL receive schedule, a frame sent at a sample time, and energy detect. Depends on amaranth-dsp and
+  amaranth-crypto.
 - **[amaranth-ble](packages/amaranth-ble)**: the Bluetooth LE 1M PHY. A GFSK receiver with no multipliers (a
   CORDIC discriminator and a preamble + access address correlator that estimates carrier offset; 99 % of packets
   at 16 dB Eb/N0 within ±150 kHz on the bit-exact model), a GFSK modulator with CRC-24 and whitening (the framing also
@@ -96,13 +98,13 @@ Verilog export, not for the tests), numpy and scipy.
 ## Test
 
 ```sh
-(cd packages/amaranth-dsp && python -m pytest -q)                        # 135 tests, about 90 s
-(cd packages/amaranth-zigbee && python -m pytest -q -m "not slow")       # 40 tests, several minutes
-(cd packages/amaranth-zigbee && python -m pytest -q)                     # all 47
+(cd packages/amaranth-dsp && python -m pytest -q)                        # 173 tests, about two minutes
+(cd packages/amaranth-zigbee && python -m pytest -q -m "not slow")       # 58 tests, several minutes
+(cd packages/amaranth-zigbee && python -m pytest -q)                     # all 65
 (cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 117 tests, about 1.5 minutes
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 120, about 2.5 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 41 tests, about two minutes (Icarus bench, formal and CDC checks when the tools are present)
-(cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
+(cd packages/amaranth-ad9361 && python -m pytest -q)                     # 114 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
 (cd packages/amaranth-crypto && python -m pytest -q)                     # 23 tests, about 20 s

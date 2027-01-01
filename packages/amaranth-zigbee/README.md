@@ -18,9 +18,15 @@ alias of `amaranth_zigbee` that warns once (`DeprecationWarning`); it is removed
 | `amaranth_zigbee.tx` | `ZigbeeTx` | Half-sine O-QPSK modulator: bytes in, 60 MS/s complex out, optional FCS |
 | `amaranth_zigbee.mac` | `AckFilter` | Decides at end of frame whether a received frame asks this device for an ACK (destination PAN and address, AR, frame versions 0-2) |
 | | `FrameParse` | Walks each received MAC header: type, FP, AR, seq, source address, Data Request |
+| | `AckFilterBank` | `AckFilter` for every slot of a folded receiver bank: one filter on the tagged event stream, per-slot state in LUT RAM |
 | | `FrameParseBank` | `FrameParse` for every slot of a folded receiver bank: one walker on the tagged event stream, per-slot state in LUT RAM, read ports by slot |
 | | `SrcMatch` | Source match table (8 short, 8 extended) deciding Frame Pending in automatic ACKs |
 | | `MacTx` | Unslotted CSMA-CA with CCA, the ACK wait, one result word per transmitted frame |
+| `amaranth_zigbee.enhack` | `EnhAck` | The Enhanced ACK of 802.15.4-2015, composed inside the ACK turnaround: captures each frame's header, parses it, builds the ACK (addresses, security header, CSL IE, per-peer IE bytes with RSSI look-ups), then writes the CSL phase for the real air time and the CCM* MIC-32 |
+| | `CslSchedule` | The CSL receive schedule: next sample time, period, window |
+| `amaranth_zigbee.timedtx` | `TimedTx` | One frame sent at a sample time from its own buffer, with optional CCA in the 8 symbols before it and the ACK wait after it; one result per arm |
+| | `EnergyDetect` | Peak energy of each selected channel over a duration (the ED scan, all channels of a multi-channel receiver at once) |
+| `amaranth_zigbee.enhack_model` | | the same in plain Python (no Amaranth): header walk, Frame Pending rule, CSL phase, CCM* MIC, the whole Enh-ACK for a frame |
 | `amaranth_zigbee.model` | | numpy golden models: constants, frame building, waveform generator, bit-exact `tx_golden` and `rx_model` |
 | `amaranth_zigbee.simutil` | | simulator harnesses `run_rx`, `run_tx` |
 | `amaranth_zigbee.sweep` | | packet error rate sweep on the model: `python -m amaranth_zigbee.sweep 300` |
@@ -36,7 +42,7 @@ PyPI. Depends on [amaranth-dsp](../amaranth-dsp) for the log encoding of RSSI an
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-zigbee[test]"
-cd amaranth-zigbee && python -m pytest -q -m "not slow"     # 44 tests, several minutes
+cd amaranth-zigbee && python -m pytest -q -m "not slow"     # 58 tests, several minutes
 ```
 
 ```python
@@ -225,18 +231,27 @@ Yosys estimates, not vendor reports; Yosys 0.72's default `abc9` mapping fails a
   test coverage, timing fixes, resources, limitations.
 - [`docs/MAC_NOTES.md`](docs/MAC_NOTES.md): `AckFilter`, `FrameParse`, `SrcMatch`, `MacTx`: full port tables, CSMA-CA and CCA
   design, ACK wait, Frame Pending, timings, what the top level must provide, the Spinel/OpenThread mapping.
+- `EnhAck`, `CslSchedule`: the module docstring of [`enhack.py`](src/amaranth_zigbee/enhack.py) is the reference: what
+  each stage does, every port, and which parts are the standard's and which are fixed to what Thread uses (security
+  level 5 with key id mode 1 only, three key slots, per-peer IE bytes shaped for link-metrics reporting).
+- `TimedTx`, `EnergyDetect`: the module docstring of [`timedtx.py`](src/amaranth_zigbee/timedtx.py): arming rules, the
+  CCA arithmetic as built, the transmitter handshake, results.
 
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 51 tests
-python -m pytest -q -m "not slow"   # 44 tests, several minutes
+python -m pytest -q                 # from this directory: 65 tests
+python -m pytest -q -m "not slow"   # 58 tests, several minutes
 ```
 
 The six `slow` tests (over 10 s each in Amaranth's simulator) run the receiver gateware against the model on
 long streams: back-to-back frames, noise, forced false acquisitions, near-threshold frames, the TX-to-RX
 loopback and the carrier-sense check. The tests need amaranth-dsp: installed, or the sibling `../amaranth-dsp/src`
-in a source checkout (set in `pyproject.toml`).
+in a source checkout (set in `pyproject.toml`). `test_enhack.py` holds `EnhAck` to `enhack_model` byte for byte (secured
+and unsecured frames, short and extended sources, the PAN cases, per-peer IE bytes, the CSL phase for the grant
+time), checks the MIC against the `cryptography` package's AES-CCM when that is installed, and walks every refusal
+and session ending; it needs amaranth-crypto. `test_timedtx.py` checks the request on the exact sample, every result,
+CCA by energy and by carrier, the ACK wait and the energy peaks.
 
 The constants are checked against the standard: the symbol-to-chip table of IEEE Std 802.15.4 (O-QPSK PHY,
 2450 MHz band), the CRC-16/KERMIT check value and the standard's worked FCS example.
@@ -251,8 +266,14 @@ The constants are checked against the standard: the symbol-to-chip table of IEEE
   an OpenThread RCP that attached to a Thread network. Nothing has been measured against a reference receiver.
 - No CFO estimation (200 kHz costs about 1 dB) and hard decisions only.
 - One frame at a time per receiver: a stronger frame arriving mid-frame is lost.
-- No IE parsing: 2015-version frames with IEs are never treated as Data Requests, and there are no Enhanced
-  ACKs, so no Thread 1.2 CSL. Frame Pending is set only for Data Requests.
+- No IE parsing of received frames: 2015-version frames with IEs are never treated as Data Requests.
+- `EnhAck` and `CslSchedule` are checked in simulation only, against `enhack_model` and an independent AES-CCM. They
+  are part of a radio that runs on a board, but no 802.15.4-2015 peer has been acknowledged by them on the air, and
+  the CSL IE has never been sent to a real CSL transmitter. `EnhAck` secures ACKs with security level 5 and key id
+  mode 1 only and refuses other secured frames; it does not encrypt (an Enh-ACK here has no payload). ACKs under the
+  third key slot (the next key) all use frame counter 0, so a second one repeats its nonce: rotate the key in first.
+- `TimedTx` and `EnergyDetect` are checked in simulation here. `TimedTx`'s energy CCA sums fifteen readings and
+  divides by 16 (see its docstring); it has no CSMA backoff (`MacTx` has) and leaves retries to the host.
 - The CCA energy threshold is in digital log units and needs calibrating per receiver gain.
 - Retries are left to the host.
 

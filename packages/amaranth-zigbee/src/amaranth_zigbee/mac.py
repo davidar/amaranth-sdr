@@ -156,6 +156,95 @@ _FIELD_STATE = {"ftype": ("fc0",), "fp": ("fc0",), "ar": ("fc0",), "seq": ("seq"
                 "src": tuple(f"src{k}" for k in range(8)), "dreq": ("dreq",)}
 
 
+class AckFilterBank(Elaboratable):
+    """AckFilter for n slots on a folded receiver's tagged stream: one filter, each slot's state (27 bits) in LUT RAM
+    (amaranth_dsp.fold.SlotState). Per slot it is AckFilter decision for decision; `clear[s]` stands for a
+    ResetInserter on slot s's AckFilter.
+
+    Main lane (one event per clock): m_slot, m_sof, m_stb, m_data. End lane: e_slot, e_eof, e_crc_ok, e_enable (the
+    AckFilter `enable` of slot e_slot). Outputs, combinational, for the slot on the end lane: `ack` (AckFilter.ack
+    in the clock of that slot's eof), `seq`, `ack_req` (AckFilter's held outputs of slot e_slot, meant to be read at
+    that slot's eof). pan / short / ext as for AckFilter."""
+
+    LAYOUT = {"idx": 5, "ar": 1, "is_ack_frame": 1, "mode": 2, "comp": 1, "seqsup": 1, "ver": 2, "smode": 2, "seq": 8,
+              "pan_bcast": 1, "pan_ok": 1, "addr_ok": 1}
+    INIT = {"pan_ok": 1, "addr_ok": 1}
+
+    def __init__(self, n):
+        self.n = n
+        self.m_slot = Signal(range(max(n, 2))); self.m_sof = Signal(); self.m_stb = Signal(); self.m_data = Signal(8)
+        self.e_slot = Signal(range(max(n, 2))); self.e_eof = Signal(); self.e_crc_ok = Signal(); self.e_enable = Signal()
+        self.pan = Signal(16); self.short = Signal(16); self.ext = Signal(64)
+        self.clear = Signal(n)
+        self.ack = Signal(); self.seq = Signal(8); self.ack_req = Signal()
+
+    def _layout(self, m, r, tag):
+        """AckFilter's frame-control derived layout signals for state view r (same widths as AckFilter)."""
+        v2 = Signal(name=f"{tag}_v2"); seq_p = Signal(name=f"{tag}_seq_p"); dpan_p = Signal(name=f"{tag}_dpan_p")
+        o_pan = Signal(5, name=f"{tag}_o_pan"); o_addr = Signal(5, name=f"{tag}_o_addr")
+        rel = Signal(5, name=f"{tag}_rel")
+        dp, sp = r.mode[1], r.smode[1]
+        both_ext = (r.mode == 3) & (r.smode == 3)
+        m.d.comb += [
+            v2.eq(r.ver == 2),
+            seq_p.eq(~(v2 & r.seqsup)),
+            dpan_p.eq(Mux(v2, dp & Mux(sp, ~(both_ext & r.comp), ~r.comp), dp)),
+            o_pan.eq(2 + seq_p),
+            o_addr.eq(o_pan + Mux(dpan_p, 2, 0)),
+            rel.eq(r.idx - o_addr),
+        ]
+        return seq_p, dpan_p, o_pan, o_addr, rel
+
+    def elaborate(self, platform):
+        from amaranth_dsp.fold import SlotState
+        m = Module()
+        m.submodules.state = st = SlotState(self.LAYOUT, self.n, {"walk": None, "eof": None}, init=self.INIT, name="af")
+        m.d.comb += [st.clear.eq(self.clear), st.wr_slot.eq(self.m_slot), st.rd_slot["walk"].eq(self.m_slot),
+                     st.rd_slot["eof"].eq(self.e_slot)]
+        r = st.rd["walk"]; w = st.wr
+        seq_p, dpan_p, o_pan, o_addr, rel = self._layout(m, r, "w")
+        idx, d = r.idx, self.m_data
+        pan_b = Array([self.pan[0:8], self.pan[8:16]])
+        short_b = Array([self.short[0:8], self.short[8:16]])
+        ext_b = Array([self.ext[8 * k:8 * k + 8] for k in range(8)])
+        m.d.comb += [w.eq(r), st.wr_en.eq(self.m_sof | self.m_stb)]
+        with m.If(self.m_sof):
+            m.d.comb += [w.idx.eq(0), w.pan_bcast.eq(1), w.pan_ok.eq(1), w.addr_ok.eq(1)]
+        with m.Elif(self.m_stb):
+            with m.If(idx != 31):
+                m.d.comb += w.idx.eq(idx + 1)
+            with m.Switch(idx):
+                with m.Case(0):
+                    m.d.comb += [w.ar.eq(d[5]), w.is_ack_frame.eq(d[0:3] == 2), w.comp.eq(d[6])]
+                with m.Case(1):
+                    m.d.comb += [w.mode.eq(d[2:4]), w.seqsup.eq(d[0]), w.ver.eq(d[4:6]), w.smode.eq(d[6:8])]
+                with m.Default():
+                    pass
+            with m.If((idx == 1) & (d[4:6] == 2) & d[0]):
+                m.d.comb += w.seq.eq(0)
+            with m.If((idx == 2) & seq_p):
+                m.d.comb += w.seq.eq(d)
+            with m.If(dpan_p & ((idx == o_pan) | (idx == o_pan + 1))):
+                m.d.comb += w.pan_bcast.eq(r.pan_bcast & (d == 0xFF))
+            with m.If((idx >= 2) & dpan_p & ((idx == o_pan) | (idx == o_pan + 1))):
+                with m.If(d != pan_b[(idx - o_pan)[0]]):
+                    m.d.comb += w.pan_ok.eq(0)
+            with m.If((idx >= 2) & (idx >= o_addr)):
+                with m.If((r.mode == 2) & (rel < 2) & (d != short_b[rel[0]])):
+                    m.d.comb += w.addr_ok.eq(0)
+                with m.If((r.mode == 3) & (rel < 8) & (d != ext_b[rel[:3]])):
+                    m.d.comb += w.addr_ok.eq(0)
+        # the decision, for the slot on the end lane
+        e = st.rd["eof"]
+        _, _, _, e_addr, e_rel = self._layout(m, e, "e")
+        long_enough = Signal()
+        m.d.comb += long_enough.eq((e.idx >= e_addr) & Mux(e.mode == 3, e_rel >= 8, e_rel >= 2))
+        m.d.comb += [self.seq.eq(e.seq), self.ack_req.eq(e.ar),
+                     self.ack.eq(self.e_eof & self.e_crc_ok & self.e_enable & e.ar & ~e.is_ack_frame & e.mode[1]
+                                 & (e.pan_ok | e.pan_bcast) & e.addr_ok & long_enough)]
+        return m
+
+
 class FrameParseBank(Elaboratable):
     """FrameParse for n slots on one tagged event stream: one header walker, each slot's state in LUT RAM.
 
