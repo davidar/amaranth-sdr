@@ -29,6 +29,9 @@ First release.
 - `amaranth_ad9361.rxgain`: `RxGainSnoop` (a receiver's manual gain index from `SpiMaster`'s snoop, valid only while
   the receiver is in manual gain mode, cleared by soft and pin resets), `GainXfer` (toggle-handshake word crossing,
   self-recovering after either side's reset) and `RxGainPath` (both); docs/CONTROL.md section 3.
+- `amaranth_ad9361.gainstep.GainStepper`: steps one receive chain's gain down with CTRL_IN pulses while the radio
+  transmits and back up after a holdoff (equal ups and downs, a configuration guard against clamping at index 0,
+  manual pulses for set-up, back to power-up on a chip reset).
 - `amaranth_ad9361.loseq.LoSeq`: fast-lock LO sequencer: recalls RX/TX fast-lock profiles and sets the RX port as
   its own SPI message between host messages (skid FIFO, reply interception, timeout fault), raises `gate` around each
   move, goes home on a dwell, a command or a watchdog trip, hands the LO back on a foreign write, counts epochs, keeps

@@ -10,8 +10,9 @@ from .spi import SpiMaster
 from .gpio import GpioAtr
 from .rxgain import GainXfer, RxGainPath, RxGainSnoop
 from .loseq import LoSeq
+from .gainstep import GainStepper
 
 __all__ = ["Ad9361Cmos", "CmosCore", "CmosXilinx7", "FrameTrack", "PinGuardSignature", "generate", "sample_layout",
            "CORE_PORTS", "FLAT_PORTS", "LANES", "TX_1R1T_SOURCES", "Ad9361Lvds", "LvdsCore", "LvdsXilinx7",
            "HostWdt", "IqGuard", "TxRate", "hostwdt_units", "SpiMaster", "GpioAtr",
-           "GainXfer", "RxGainPath", "RxGainSnoop", "LoSeq"]
+           "GainXfer", "RxGainPath", "RxGainSnoop", "LoSeq", "GainStepper"]

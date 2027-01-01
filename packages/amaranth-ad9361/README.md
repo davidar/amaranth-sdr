@@ -38,6 +38,7 @@ below.
 | `amaranth_ad9361.spi` | `SpiMaster` | Batched SPI to the AD9361 (and a mode-0 device on a second select): tagged messages, one reply each, a snoop tap of completed writes, a background register poll |
 | `amaranth_ad9361.gpio` | `GpioAtr` | Front-end GPIO of two chains from ATR state registers, with an optional transmit permit on the amplifier enables |
 | `amaranth_ad9361.rxgain` | `RxGainPath` | The manual gain index the host last wrote to a receiver (with an AGC/reset-aware valid bit), from the SPI snoop, in another clock domain (`RxGainSnoop` + `GainXfer`) |
+| `amaranth_ad9361.gainstep` | `GainStepper` | One receive chain's gain stepped down by CTRL_IN pulses while the radio transmits and back after a holdoff, open loop (the chip's pin-controlled manual gain); port list and rules in the module docstring. Has run on an AD9361 board; the tests here are simulation |
 | `amaranth_ad9361.loseq` | `LoSeq` | Fast-lock profile recalls (RX/TX LO and RX port) inserted between host SPI messages, with a gate output, dwell, timed starts, epoch counting and event words |
 
 The CMOS interface is implemented from the written specification in [docs/SPEC.md](docs/SPEC.md), the LVDS
