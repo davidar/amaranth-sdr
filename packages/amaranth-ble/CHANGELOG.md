@@ -53,6 +53,9 @@ First release, split out of a private SDR project.
   The AES-128 cores and `aes128_encrypt` moved to amaranth-crypto (`amaranth_crypto.aes`); `amaranth_ble.ccm` imports
   them and re-exports the names, and amaranth-ble now depends on amaranth-crypto. The netlists are unchanged.
 - numpy golden models (`rx_model`, `tx_model`, framing, channel emulation) and simulator harnesses.
+- `TimedTx`: when a frame goes out: at a sample time, or a fixed time after a received frame (T_IFS), with an address
+  match and re-arm for active scanning; a two-bank PDU buffer and a result stream. Plain ports: the modulator, the
+  transmit chain's owner and the host interface are the user's.
 - Constants checked against the Bluetooth Core Specification: CRC and whitening shift registers transcribed from
   Vol 6 Part B, channel selection against the sample data of Vol 6 Part C.
 - `spec/Link.md`: the link layer between the access address and the end of the packet (whitening, bytes, length,

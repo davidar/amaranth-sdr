@@ -13,6 +13,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 | `amaranth_ble.header` | `header_cut`, tables | the same rules in plain Python (no Amaranth): what a guarded receiver does with a PDU |
 | `amaranth_ble.fold` | `BleRxBank` | Every bin of an `amaranth_dsp` `ChannelBank("ble")` with one pipelined receiver: per bin the same events as a `GuardedBleRx` (or `BleRx`) in the same clocks, at about a tenth of the logic of 29 receivers |
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
+| `amaranth_ble.timedtx` | `TimedTx` | When a frame goes out: at a given sample time, or a fixed time after the end of a received frame (T_IFS), with an address match for active scanning. Holds the PDU (two banks, so the next one can be written while one waits) and reports what happened to each |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
 | `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores, from `amaranth_crypto.aes`) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
@@ -159,6 +160,33 @@ framing (preamble, access address, whitening, CRC-24) as a symbol stream with `G
 `sym_last` out, `sym_take` in, and `pending` / `begin` / `done` to start and end each packet. Use it to put BLE
 packets and other framings through one modulator, with whatever symbol rate and deviation options the `GfskMod` has.
 
+### `TimedTx(n_rx, match_rx=None, meta_bits=8, time_bits=24)`
+
+The timing half of a link layer's transmit side, with plain ports: it decides the clock in which a frame starts and
+holds its bytes. It is the shape a radio peripheral gives link-layer software (a timer compare that starts the
+transmitter, and a receive-end-to-transmit shortcut after T_IFS). The modulator (`BleTx`), whatever owns the
+transmit chain, and the host interface are outside it.
+
+| Port | Dir | Width | |
+|---|---|---|---|
+| `now`, `now_stb` | in | `time_bits`, 1 | the sample counter and the clocks in which it is valid |
+| `push_data`, `push_stb` | in | 8, 1 | a PDU byte into the fill bank |
+| `meta` | in | `meta_bits` | carried with the frame untouched (a channel, a power setting): sampled at the arm |
+| `arm_at`, `t` | in | 1, `time_bits` | transmit at `t`; accepted when `t - now` is in [2, 2^(time_bits-1)) |
+| `arm_after`, `d`, `sel`, `need_crc` | in | 1, 16, `n_rx`, 1 | transmit `d` samples (at least 2) after the end of the next frame from a receiver in `sel`; `need_crc`: a good CRC only |
+| `cancel` | in | 1 | drop an armed frame that has not triggered |
+| `match_en`, `match_addr`, `match_types`, `match_rearm` | in | 1, 48, 16, 1 | `arm_after` fires only on a frame of a PDU type in the mask whose bytes 2..7 are the address; `match_rearm`: wait again after each use |
+| `rx_sof`, `rx_stb`, `rx_data`, `rx_eof`, `rx_crc_ok` | in | `n_rx` each, `rx_data` 8 per receiver | the receivers' events (`BleRx`'s) |
+| `req`, `grant`, `inhibited` | out, in, in | 1 | `req` for one clock at the trigger; `grant` in that clock starts the frame, else it is dropped (INHIBITED or BUSY) |
+| `preempted`, `done` | in | 1 | from the transmitter: the frame was cut off / has finished |
+| `armed`, `f_meta`, `count` | out | 1, `meta_bits`, 9 | the armed frame: its `meta` and byte count |
+| `rd_pos`, `rd_hold`, `rd_data` | in, in, out | 9, 1, 8 | read the armed frame: `rd_data` one clock after `rd_pos` |
+| `r_valid`, `r_ready`, `r_t`, `r_status`, `r_seq`, `r_meta` | out/in | | result stream, four deep: SENT, BUSY, INHIBITED, LATE, PREEMPTED, CANCELLED, ARMED, DONE |
+
+An arm while a frame is armed or on the air is refused (ARMED) and leaves that frame alone. Every arm, refused or
+not, empties the fill bank. The trigger is the clock where `now_stb` comes with `now` equal to the armed time; the
+delay from there to the antenna is the modulator's and the radio's, and is for the user to measure and subtract.
+
 ### `Csa2()`
 
 `start` with `counter` (16), `chan_id` (16) and `chm` (37) → `done` with `channel` (6) 17 clocks later when the
@@ -238,8 +266,8 @@ inside a complete design.
 ## Tests
 
 ```sh
-python -m pytest -q                 # from this directory: 112 tests, about 16 minutes
-python -m pytest -q -m "not slow"   # 109 tests (the fold bench is most of the time either way)
+python -m pytest -q                 # from this directory: 120 tests, about 16 minutes
+python -m pytest -q -m "not slow"   # 117 tests (the fold bench is most of the time either way)
 ```
 
 The `slow` tests run the receiver gateware on a 255-byte PDU and on noise, and the folded receiver against 29
@@ -248,7 +276,8 @@ receivers on random traffic in every bin. `test_fold.py` runs one `BleRx` or `Gu
 gateware's packets against `rx_model` exactly (bytes, CRC flag, RSSI, sync position); the modulator is checked
 sample for sample against `tx_model`, and `tx_model` against a floating-point GFSK reference. `test_tx_golden.py`
 holds `BleTx` to clock-by-clock traces (ready, busy, every sample) of the version before its symbol engine moved to
-`amaranth_dsp.gfsk` and the framing became `BleFramer`.
+`amaranth_dsp.gfsk` and the framing became `BleFramer`. `test_timedtx.py` drives `TimedTx` alone: the trigger clock, the arming
+window, the bank switch, T_IFS after a received frame, the match with re-arm, and every result status.
 
 The constants are checked against the Bluetooth Core Specification (v5.4, Vol 6): the CRC and whitening shift
 registers of Part B 3.1.1 and 3.2, transcribed position by position, for several CRCInit values and all 40

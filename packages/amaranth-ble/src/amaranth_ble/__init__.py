@@ -10,6 +10,8 @@ Modules (import them directly):
                  per-bin state in RAM), event for event and clock for clock equal to one (Guarded)BleRx per bin
     tx           BleTx: GFSK modulator, PDU bytes in, 60 MS/s complex out (CRC and whitening added) = BleFramer (the
                  framing, as a symbol stream) + amaranth_dsp.gfsk.GfskMod
+    timedtx      TimedTx: when a frame goes out: at a sample time, or a fixed time after a received frame (T_IFS),
+                 with an address match for active scanning; two-bank PDU buffer, result events
     csa          Csa2: channel selection algorithm #2 as a small FSM; Python references csa1, csa2
     ccm          AesCcm: link-layer AES-CCM peripheral for a soft CPU (whole PDU in place, MIC appended/checked) on
                  one of three AES-128 cores (amaranth_crypto.aes); Python references aes128_encrypt, ccm_ref, ble_nonce

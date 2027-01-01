@@ -99,8 +99,8 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-dsp && python -m pytest -q)                        # 135 tests, about 90 s
 (cd packages/amaranth-zigbee && python -m pytest -q -m "not slow")       # 40 tests, several minutes
 (cd packages/amaranth-zigbee && python -m pytest -q)                     # all 47
-(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 109 tests, about 1.5 minutes
-(cd packages/amaranth-ble && python -m pytest -q)                        # all 112, about 2.5 minutes
+(cd packages/amaranth-ble && python -m pytest -q -m "not slow")          # 117 tests, about 1.5 minutes
+(cd packages/amaranth-ble && python -m pytest -q)                        # all 120, about 2.5 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 41 tests, about two minutes (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 82 tests, about a minute (needs yosys for the equivalence checks)
 (cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
