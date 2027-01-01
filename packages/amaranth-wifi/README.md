@@ -34,7 +34,7 @@ limitations"). Nothing has been measured against reference test equipment. Versi
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages
 pip install -e amaranth-dsp -e "amaranth-wifi[test]"
-cd amaranth-wifi && python -m pytest -q -m "not slow and not air"     # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
+cd amaranth-wifi && python -m pytest -q -m "not slow and not air"     # 268 tests, ~11 min; 10 of them build Verilator models (skipped without Verilator)
 ```
 
 ```python
@@ -96,6 +96,33 @@ word stream:
   radio needs its own constants.
 - The word output must be drained promptly: the output FIFOs hold 128 to 512 words.
 
+## Host side: a stock Linux MAC on these blocks
+
+`host/wifihost` (standard library only, no Amaranth; tooling run from a checkout, not installed with the package) puts hostapd or wpa_supplicant on the gateware MAC through
+the kernel's simulated-radio driver: the driver hands every frame to a userspace "medium", and the relay is that
+medium. The gateware keeps what must happen within microseconds (ACKs, the ACK wait, CSMA, beacon timestamps);
+mac80211 does the rest (authentication, association, WPA2, rate control, power save).
+
+| Module | What |
+|---|---|
+| `hwsim` | mac80211_hwsim's generic netlink family from userspace: create a radio, become its medium, frames both ways, TX status |
+| `relay` | `HwsimRelay`: kernel frames to the radio and back, one TX status per frame, host resends down the kernel's rate chain, beacons from the kernel's template at the radio's TBTT, power-save hold, an airtime cap per receiver; roles ap, sta, repeater |
+| `txq` | `TxQueue` (the radio's two-frame window, tags, lost results), `BeaconScheduler`, `TsfClock`, `airtime_us` |
+| `radio` | the radio interface the above need (`wifi_tx`, `TxResult`, `RxFrame`, TSF snapshot) and `SoftRadio`, a radio in software |
+| `mac` | 802.11 header parsing, beacon / probe frames, elements, a pcap writer |
+| `session` | reads a relay pcap: joins, doze periods, frames re-handed by mac80211, TCP duplicates, uplink retries |
+| `station` | wpa_supplicant configuration for the client role (one channel, HT off) |
+| `tcp_splice` | ends clients' TCP connections inside a rootless AP container (its user-mode network otherwise resends whole windows over the lossy leg) |
+| `e2e` | end to end on `SoftRadio`: hostapd, a wpa_supplicant client in its own network namespace, association, WPA2, ping, optional loss |
+
+```
+sudo modprobe mac80211_hwsim radios=0 support_p2p_device=0      # once per boot
+sh host/hwsim-e2e.sh all                                         # rootless podman; open, WPA2, WPA2 with 20 % loss
+```
+
+To use it with hardware, write the radio: `wifi_tx` sends the PHY's `WIFI_TX` message, and the result, frame and
+snapshot words (formats in `ap.py` and `aprx.py`) become `TxResult`, `RxFrame` and the snapshot dict.
+
 ## Headline results
 
 | | Result |
@@ -120,7 +147,7 @@ word stream:
 ## Tests
 
 ```sh
-python -m pytest -q -m "not slow and not air"   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
+python -m pytest -q -m "not slow and not air"   # 268 tests, ~11 min; 10 of them build Verilator models (skipped without Verilator)
 python -m pytest -q -m "not air"                # adds the Verilator comparisons (needs Verilator and Yosys; builds are cached)
 AMARANTH_WIFI_AIR_DIR=/path/to/recordings python -m pytest -q -m air
 ```
@@ -143,8 +170,12 @@ Air recordings are not shipped. A recording is a `.npy` int16 array of shape (n,
   - with the MAC above it in software (hostapd over Linux mac80211_hwsim), the blocks beaconed as an access point
     that a phone joined and used, and joined a WPA2 network as a client.
 
-  The host relay, the arbitration with other transmitters and the radio set-up belong to the parent design, not to
-  this package.
+  The arbitration with other transmitters and the radio set-up belong to the parent design, not to this package.
+- The host side (`host/wifihost`) is the code that ran in those access-point and client runs, since moved onto a
+  plain radio interface. In that form it is checked by its unit tests and end to end on a software radio (real
+  hostapd and wpa_supplicant over mac80211_hwsim); it has not been run against hardware again. The binding between
+  the radio interface and a board's transport (decoding the result and frame words, sending `WIFI_TX`) is the
+  parent design's and is not included.
 - Legacy rates only. HT frames are detected, not decoded (the deprecated CSI receiver reports HT-SIG and HE; the
   AP receiver's reports flag HT, and carry the HT-SIG fields with `htsig=True`; no HT-LTF CSI).
   CCK (5.5 and 11 Mbit/s) payloads are received only with `DsssRx(cck=True)` / `WifiAp(rx_cck=True)`; without it the

@@ -42,7 +42,8 @@ packages live here, each installable on its own:
 - **[amaranth-wifi](packages/amaranth-wifi)**: IEEE 802.11 PHY blocks. An OFDM channel-state (CSI) receiver, a
   streaming OFDM receiver (all eight legacy rates, end strobe in time for a SIFS acknowledgement) and a DSSS 1/2 Mbit/s
   receiver and transmitter for an access point, an OFDM modulator with beacon timestamp insertion, and a block that
-  ties them to a small real-time MAC (SIFS ACKs, CSMA/CA). The transmitter matches the IEEE 802.11-2024 Annex I.1
+  ties them to a small real-time MAC (SIFS ACKs, CSMA/CA), plus host tooling (`host/`, not an installed package) that puts
+  hostapd or wpa_supplicant on it through Linux mac80211_hwsim. The transmitter matches the IEEE 802.11-2024 Annex I.1
   example frame. Depends on amaranth-dsp.
 - **[amaranth-etherbone](packages/amaranth-etherbone)**: Etherbone for gateware control planes: the protocol codec
   with builders for what libetherbone, LiteX and wishbone-tool send, a reference slave, and SDB tables for the stock
@@ -105,7 +106,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-ble && python -m pytest -q)                        # all 120, about 2.5 minutes
 (cd packages/amaranth-fx3 && python -m pytest -q)                        # 41 tests, about two minutes (Icarus bench, formal and CDC checks when the tools are present)
 (cd packages/amaranth-ad9361 && python -m pytest -q)                     # 114 tests, about a minute (needs yosys for the equivalence checks)
-(cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 180 tests, ~10 min; 10 of them build Verilator models (skipped without Verilator)
+(cd packages/amaranth-wifi && python -m pytest -q -m "not slow and not air")   # 268 tests, ~11 min; 10 of them build Verilator models (skipped without Verilator)
 (cd packages/amaranth-etherbone && python -m pytest -q)                  # 10 tests, under a second
 (cd packages/amaranth-crypto && python -m pytest -q)                     # 23 tests, about 20 s
 (cd packages/amaranth-vrt && python -m pytest -q)                        # 22 tests, about 3 minutes

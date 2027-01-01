@@ -37,7 +37,7 @@ amaranth_wifi = ["_fastdsp.c", "vectors/*.json", "vcsi/*.cpp", "vaprx/*.cpp"]
 [tool.pytest.ini_options]
 # "src" lets `python -m pytest` run from a checkout without installing; "../amaranth-dsp/src" finds the sibling
 # amaranth-dsp in the same source tree when it is not installed (ignored when the directory does not exist).
-pythonpath = ["src", "../amaranth-dsp/src"]
+pythonpath = ["src", "host", "../amaranth-dsp/src"]
 testpaths = ["tests"]
 markers = [
     "slow: long simulations (Verilator builds, minutes); deselect with -m 'not slow'",

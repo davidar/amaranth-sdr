@@ -17,6 +17,9 @@ First release, split out of a private SDR project.
   LENGTH when the CRC passed (docs/APRX_NOTES.md "HT-SIG"). Off by default.
 - `WifiCsi` is deprecated in favour of `WifiApRx(csi=True)` and will be removed in 0.2.0; `fixed.py`, the record
   format and the tools that compare against it stay.
+- `host/wifihost` (tooling beside the package, not installed): the host side of the access point and client: a mac80211_hwsim netlink client, the relay
+  that puts hostapd / wpa_supplicant on the gateware MAC (`HwsimRelay`), its transmit queue and beacon scheduler, a
+  radio interface with a software radio, session analysis, and an end-to-end test with the real daemons.
 - `DsssRx` / `DsssTx`: clause 15/16 DSSS at 1 and 2 Mbit/s (long and short preamble; CCK headers recognised).
 - `WifiTx`: OFDM modulator for all eight legacy rates with an x3 interpolator to 60 MS/s, a fast ACK path and
   beacon TSF insertion.
