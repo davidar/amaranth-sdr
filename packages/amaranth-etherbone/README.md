@@ -15,6 +15,13 @@ engine that executes Etherbone messages on a simple bus.
 bench and its ROM need, and what a host tool can import. `slave` needs Amaranth 0.5 (`pip install -e ".[gateware]"`);
 the package's `__init__` does not import it.
 
+Two host tools, in `host/`, are not part of the installed package (they import `codec`; run them from a checkout):
+
+| File | What it does |
+|---|---|
+| `host/ebrelay.py` | a TCP front for a slave on UDP in `litex_server`'s framing, for the tools that only speak TCP or only IPv4 (LiteX's clients, `wishbone-tool --ethernet-tcp`); sends `litex_server`'s banner only to a client that waits for it |
+| `host/ebgdb.py` | GDB on a VexRiscv core behind the slave: starts `wishbone-tool`'s GDB server through the relay (and again when it hangs at start, which it sometimes does), plus a small GDB remote protocol client that halts, reads the registers and a RAM word, and resumes, as a check that needs no gdb |
+
 Interoperability: [docs/INTEROP.md](docs/INTEROP.md) records what the stock tools accept and expect (padding, the
 error register, SDB device ids, LiteX's bit-reversed record flags, wishbone-tool's banner handling and GDB server).
 
