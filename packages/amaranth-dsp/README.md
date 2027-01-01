@@ -24,7 +24,8 @@ bit for bit.
 | `amaranth_dsp.decimfir` | `DecimFir` | Decimating symmetric FIR for a complex stream, products spread over the strobe period on a few multipliers (e.g. a 67-tap third-band filter, 60 to 20 MS/s) |
 | `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
 | `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
-| `amaranth_dsp.gfsk` | `GfskMod` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation |
+| `amaranth_dsp.gfsk` | `GfskMod`, `RawFramer` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation. `RawFramer`: bytes to its symbols with nothing added but a carrier lead |
+| `amaranth_dsp.halfdec` | `HalfDec` | One more halving after `TunableDdc`'s slowest ratio: a 39-tap half-band FIR on one multiplier per rail |
 | `amaranth_dsp.gfsk_rx` | `GfskRx`, `GfskSync`, `GfskFramer`, `gfsk_front` | GFSK reception that is not one protocol's: demodulator with a search for 8 preamble bits and a sync word of 32 or 16 bits, a framer set by inputs (whitening, bit order, fixed length or a length field), and both behind a `TunableDdc` (any carrier in the band, symbol rate a quarter or half of the DDC's) |
 | `amaranth_dsp.ppstime` | `PpsTime`, `StampAnchor` | UTC seconds + sample ticks for every sample, disciplined by a GPS PPS (arm at the next edge, measured samples per second, flywheel in holdover), beside a sample counter that is never stepped; `PpsModel` event model |
 
@@ -240,6 +241,19 @@ The defaults are Bluetooth LE 1M at 60 MS/s from a 120 MHz clock; `amaranth_ble`
 CRC and whitening in front of a `GfskMod`). `gfsk_model` (or `GfskMod.model`) is bit-exact; `gfsk_float` is the same
 pulse in floating point. Yosys 0.72 `synth_xilinx -family xc7`, flattened: about 310 LUT / 77 FF / 1 RAMB18 at the
 defaults, about 210 LUT / 91 FF / 1 RAMB18 / 1 DSP48 with four rates and an 8-bit `dev` (estimates).
+
+`RawFramer()` is the plainest framing in front of it: `lead` symbols of unmodulated carrier, then the caller's bytes
+LSB first, and nothing else (preamble, sync word, whitening and CRC are the caller's bytes). It has the same two sides
+as `amaranth_ble`'s `BleFramer` (a byte stream in; `pending` / `begin` / `done` and the symbol pull towards
+`GfskMod`), so one modulator can serve both; it is also the pattern for a framer of one's own.
+
+#### `HalfDec()`
+
+Takes every sample of a complex stream and gives one for every two: a 39-tap half-band FIR (Kaiser window; 21
+non-zero taps, Q15, DC gain exactly 1), ripple within 0.01 dB up to 0.2 of the input rate and at least 58 dB down
+from 0.3 of it. One multiplier per rail with the taps taken one a clock, so input strobes may come as close as every
+12 clocks. For channels narrower than `TunableDdc`'s slowest ratio serves (a 62.5 kHz LoRa channel at 125 kS/s).
+`halfdec.model` is bit-exact.
 
 ### `PpsTime(nominal, sync_stages=2, win_log2=12)` and `StampAnchor()`
 

@@ -232,3 +232,72 @@ def test_ports_follow_the_options():
     d = GfskMod(rates=RATES, dev_bits=8)
     assert len(d.rate) == 2 and len(d.dev) == 8 and d.dev.init == 64
     assert [d.samples_per_symbol(r) for r in range(4)] == [60, 30, 120, 240]
+
+
+# ---------------------------------------------------------------------------------------------
+# RawFramer: bytes -> symbols for GfskMod
+# ---------------------------------------------------------------------------------------------
+
+def run_raw(frames, rates=((1, 1), (1, 2)), max_clocks=600_000):
+    """frames: list of (bytes, lead, rate, dev) through RawFramer + GfskMod, one after another. Returns per frame the
+    (i, q) samples."""
+    from amaranth import Module, Signal
+    from amaranth_dsp.gfsk import RawFramer
+    m = Module()
+    m.submodules.mod = mod = GfskMod(8, rates=rates, dev_bits=8, dev_unity=64)
+    m.submodules.fr = fr = RawFramer()
+    start = Signal()
+    m.d.comb += [start.eq(~mod.active & fr.pending), mod.start.eq(start), fr.begin.eq(start), fr.done.eq(mod.done),
+                 mod.bit.eq(fr.sym_bit), mod.carrier.eq(fr.sym_carrier), mod.last.eq(fr.sym_last), fr.sym_take.eq(mod.take)]
+    sim = Simulator(m)
+    sim.add_clock(8e-9)
+    out = [[] for _ in frames]
+
+    async def bench(ctx):
+        for n, (data, lead, rate, dev) in enumerate(frames):
+            ctx.set(fr.lead, lead); ctx.set(mod.rate, rate); ctx.set(mod.dev, dev)
+            k = 0; t = 0; seen = False
+            ctx.set(fr.data, data[0]); ctx.set(fr.last, int(len(data) == 1)); ctx.set(fr.valid, 1)
+            async for _c, _r, ready, stb, i, q, busy in ctx.tick().sample(fr.ready, mod.stb, mod.i, mod.q, mod.busy):
+                t += 1
+                if ready and k < len(data):
+                    k += 1
+                    if k < len(data):
+                        ctx.set(fr.data, data[k]); ctx.set(fr.last, int(k == len(data) - 1))
+                    else:
+                        ctx.set(fr.valid, 0)
+                if stb:
+                    out[n].append((i, q))
+                seen = seen or busy
+                assert t < max_clocks
+                if seen and not busy and k == len(data):
+                    break
+
+    sim.add_testbench(bench)
+    sim.run()
+    return out
+
+
+def lsb_bits(data):
+    return [(b >> k) & 1 for b in data for k in range(8)]
+
+
+@pytest.mark.parametrize("lead, rate, dev", [(2, 0, 64), (5, 0, 64), (3, 1, 64), (2, 0, 40), (255, 0, 64)])
+def test_raw_framer_is_lead_carrier_then_the_bytes_lsb_first(lead, rate, dev):
+    data = bytes(np.random.default_rng(lead * 7 + rate).integers(0, 256, 6).tolist())
+    rates = ((1, 1), (1, 2))
+    (got,) = run_raw([(data, lead, rate, dev)], rates)
+    bits = lsb_bits(data)
+    jstep, hold = rates[rate]
+    mi, mq = gfsk_model([0] * lead + bits, [1] * lead + [0] * len(bits), sps=8, jstep=jstep, hold=hold, dev=dev, dev_unity=64)
+    assert len(got) == len(mi) and [g[0] for g in got] == list(mi) and [g[1] for g in got] == list(mq)
+
+
+def test_raw_framer_frames_back_to_back_and_a_one_byte_frame():
+    a, b, c = b"\x55\x0f\xf0", b"\xa5", b"\x00\xff"
+    got = run_raw([(a, 2, 0, 64), (b, 4, 0, 64), (c, 2, 1, 64)])
+    for g, (data, lead, rate) in zip(got, ((a, 2, 0), (b, 4, 0), (c, 2, 1))):
+        jstep, hold = ((1, 1), (1, 2))[rate]
+        mi, mq = gfsk_model([0] * lead + lsb_bits(data), [1] * lead + [0] * 8 * len(data), sps=8, jstep=jstep, hold=hold,
+                            dev=64, dev_unity=64)
+        assert [x[0] for x in g] == list(mi) and [x[1] for x in g] == list(mq)

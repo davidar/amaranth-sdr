@@ -4,6 +4,8 @@
 
 First release, split out of a private SDR project.
 
+- `gfsk`: `RawFramer`, bytes to `GfskMod`'s symbols with a carrier lead and nothing else.
+- `halfdec`: `HalfDec`, a half-band decimator by 2 for a complex stream, for rates below `TunableDdc`'s slowest.
 - `gfsk_rx`: `gfsk_front`, the GFSK demodulator and sync search that amaranth-ble's `BleRx` is built on (CORDIC,
   symbol-integrated discriminator, serial correlator, slicer), with a 16-bit sync word as an option; `GfskSync`, the front end
   as a block; `GfskFramer`, framing set by inputs (whitening LFSR, bit order, fixed length or a length field; no CRC);

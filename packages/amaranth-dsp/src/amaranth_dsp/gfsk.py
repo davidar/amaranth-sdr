@@ -1,4 +1,5 @@
-"""GfskMod: streaming 2-FSK / GFSK modulator, one bit per symbol in, constant-envelope complex baseband out.
+"""GfskMod: streaming 2-FSK / GFSK modulator, one bit per symbol in, constant-envelope complex baseband out; and
+RawFramer, bytes to its symbols with nothing added but a carrier lead.
 
 Symbol engine (the modulator half of amaranth_ble.tx.BleTx, made generic). The phase step for each output sample
 comes from a ROM indexed by (b_prev, b_cur, b_next, j): the frequency pulse (a Gaussian-filtered rectangle of
@@ -289,4 +290,60 @@ class GfskMod(wiring.Component):
             m.d.sync += [self.i.eq(cos_rd.data), self.q.eq(sin_rd.data)]
 
         m.d.comb += [self.active.eq(st != S_IDLE), self.busy.eq((st != S_IDLE) | va | vl | self.stb)]
+        return m
+
+
+class RawFramer(wiring.Component):
+    """The plainest framing for GfskMod: `lead` symbols of unmodulated carrier, then the bytes exactly as given, LSB
+    first. No preamble, sync word, whitening or CRC: the caller's bytes carry them (and are bit-reversed by the caller
+    for an MSB-first protocol). For the 2.4 GHz remotes and sensors built on nRF24-class chips, and as the pattern for
+    a framer of one's own.
+
+    Bytes come in on data / valid / ready with `last` on the frame's final byte; one byte is buffered. `pending` says a
+    first byte waits: pulse `begin` together with GfskMod's `start` and pass its `take` to `sym_take`; give GfskMod's
+    `done` to `done`, after which the next frame's first byte is accepted. `lead` (at least 2: the engine takes two
+    symbols at the start) is read while the lead is sent. amaranth_ble's BleFramer has the same two sides, so one
+    modulator can serve both."""
+
+    def __init__(self):
+        super().__init__({
+            "data": In(8), "valid": In(1), "ready": Out(1), "last": In(1), "lead": In(8),
+            "pending": Out(1), "begin": In(1), "done": In(1),
+            "sym_bit": Out(1), "sym_carrier": Out(1), "sym_last": Out(1), "sym_take": In(1),
+        })
+
+    def elaborate(self, platform):
+        m = Module()
+        nbuf = Signal(8); nbuf_v = Signal(); nbuf_last = Signal(); seen_last = Signal()
+        m.d.comb += [self.ready.eq(~nbuf_v & ~seen_last), self.pending.eq(nbuf_v)]
+        with m.If(self.valid & self.ready):
+            m.d.sync += [nbuf.eq(self.data), nbuf_v.eq(1), nbuf_last.eq(self.last), seen_last.eq(self.last)]
+
+        G_CW, G_DATA, G_TAIL = range(3)
+        gst = Signal(2, init=G_TAIL); gcnt = Signal(3); cwcnt = Signal(8)
+        sh = Signal(8); cur_last = Signal()
+        m.d.comb += [self.sym_carrier.eq(gst == G_CW),
+                     self.sym_bit.eq((gst == G_DATA) & sh[0]),
+                     self.sym_last.eq((gst == G_DATA) & (gcnt == 7) & ~(~cur_last & nbuf_v))]
+
+        def load_byte():
+            return [sh.eq(nbuf), cur_last.eq(nbuf_last), nbuf_v.eq(0)]
+
+        with m.If(self.sym_take):
+            with m.Switch(gst):
+                with m.Case(G_CW):
+                    m.d.sync += cwcnt.eq(cwcnt + 1)
+                    with m.If(cwcnt == self.lead - 1):
+                        m.d.sync += [gst.eq(G_DATA), gcnt.eq(0)] + load_byte()
+                with m.Case(G_DATA):
+                    m.d.sync += [sh.eq(sh >> 1), gcnt.eq(gcnt + 1)]
+                    with m.If(gcnt == 7):
+                        with m.If(~cur_last & nbuf_v):
+                            m.d.sync += load_byte()
+                        with m.Else():
+                            m.d.sync += gst.eq(G_TAIL)
+        with m.If(self.begin):
+            m.d.sync += [gst.eq(G_CW), cwcnt.eq(0)]
+        with m.If(self.done):
+            m.d.sync += seen_last.eq(0)
         return m
