@@ -20,6 +20,8 @@ Modules (import them directly; nothing is imported here, so `import amaranth_dsp
     logenc     log_encode: 8-bit log code, 8 codes per octave of power (gateware and numpy)
     ppstime    PpsTime: UTC seconds + ticks per sample from a GPS PPS (arm, measured period, flywheel), StampAnchor;
                PpsModel event model, label_from
+    splice     Combiner, RailGuard, SplicePre, FrameMeta: two receive chains at different gains joined into one stream
+               (the low-gain chain times a tracked ratio wherever the high-gain one clips); clock-level models
     synth_pfb  script: Yosys resource count of Premix + both Pfbs (python -m amaranth_dsp.synth_pfb OUTDIR)
 """
 __version__ = "0.1.0"

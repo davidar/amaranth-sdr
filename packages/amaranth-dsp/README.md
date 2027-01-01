@@ -25,6 +25,7 @@ bit for bit.
 | `amaranth_dsp.cordic` | `Cordic` | Pipelined CORDIC, vectoring or rotation chosen per sample, 32-bit phase, optional tag |
 | `amaranth_dsp.viterbi` | `Viterbi` | Soft-decision K = 7 (133, 171) Viterbi decoder, sliding-window traceback, 8 butterflies per clock |
 | `amaranth_dsp.gfsk` | `GfskMod`, `RawFramer` | 2-FSK / GFSK modulator: bits in, constant-envelope complex baseband out; run-time symbol rate and deviation. `RawFramer`: bytes to its symbols with nothing added but a carrier lead |
+| `amaranth_dsp.splice` | `Combiner`, `RailGuard`, `SplicePre`, `FrameMeta` | Two receive chains at different gains joined into one stream (a composite ADC): wherever the high-gain chain is near the rails, the low-gain chain times a tracked complex ratio takes over, per channel-bank bin or on the raw samples. Bit-exact models included. Has run on a two-antenna AD9361 board in an earlier build of a complete receiver; the tests here are simulation |
 | `amaranth_dsp.halfdec` | `HalfDec` | One more halving after `TunableDdc`'s slowest ratio: a 39-tap half-band FIR on one multiplier per rail |
 | `amaranth_dsp.gfsk_rx` | `GfskRx`, `GfskSync`, `GfskFramer`, `gfsk_front` | GFSK reception that is not one protocol's: demodulator with a search for 8 preamble bits and a sync word of 32 or 16 bits, a framer set by inputs (whitening, bit order, fixed length or a length field), and both behind a `TunableDdc` (any carrier in the band, symbol rate a quarter or half of the DDC's) |
 | `amaranth_dsp.ppstime` | `PpsTime`, `StampAnchor` | UTC seconds + sample ticks for every sample, disciplined by a GPS PPS (arm at the next edge, measured samples per second, flywheel in holdover), beside a sample counter that is never stepped; `PpsModel` event model |
@@ -38,7 +39,7 @@ AD9361-based Kintex-7 FPGA board. Status: tested in simulation, bit-exact agains
 ```sh
 git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr/packages/amaranth-dsp
 pip install -e ".[test]"               # amaranth (with Yosys), numpy, scipy, pytest
-python -m pytest -q                    # 135 tests, about 90 s
+python -m pytest -q                    # 173 tests, about two minutes
 ```
 
 ```python
@@ -342,7 +343,7 @@ measured numbers, and a "Limitations and open questions" section each.
 ## Tests
 
 ```sh
-python -m pytest -q        # from this directory, no install needed: 142 tests, about 90 s
+python -m pytest -q        # from this directory, no install needed: 173 tests, about two minutes
 ```
 
 Every test is fast, so there is no `slow` subset here. The tests are pysim only; there is no Verilator or
