@@ -1,0 +1,36 @@
+# Installed from the amaranth-sdr git repository with `pip install -e .` (not published to a package index).
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "amaranth-ncm"
+version = "0.1.0"
+description = "The data path of a USB CDC-NCM network function for Amaranth HDL designs, with host models to test it"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "David A Roberts" }]
+requires-python = ">=3.11"
+dependencies = []
+keywords = ["amaranth", "hdl", "fpga", "usb", "cdc-ncm", "ethernet", "network"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: System :: Networking",
+    "Topic :: System :: Hardware :: Universal Serial Bus (USB)",
+    "Development Status :: 3 - Alpha",
+]
+
+[project.optional-dependencies]
+gateware = ["amaranth[builtin-yosys]>=0.5,<0.6"]     # amaranth_ncm.parser and amaranth_ncm.mux
+test = ["pytest>=7", "amaranth[builtin-yosys]>=0.5,<0.6", "amaranth-ip>=0.1,<0.2"]     # frame builders, same repo
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+# "src" lets `python -m pytest` run from a checkout without installing; "../amaranth-ip/src" finds the sibling in the
+# same source tree when it is not installed (ignored when the directory does not exist).
+pythonpath = ["src", "../amaranth-ip/src"]
+testpaths = ["tests"]

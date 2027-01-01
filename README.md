@@ -1,7 +1,7 @@
 # amaranth-sdr
 
 Gateware building blocks for software-defined radio receivers and transmitters in
-[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Eleven Python
+[Amaranth HDL](https://amaranth-lang.org/), with numpy models that the gateware matches bit for bit. Twelve Python
 packages live here, each installable on its own:
 
 - **[amaranth-dsp](packages/amaranth-dsp)**: streaming DSP for a wideband complex sample stream (60 MS/s from an
@@ -64,6 +64,10 @@ packages live here, each installable on its own:
 - **[amaranth-ip](packages/amaranth-ip)**: Ethernet, IPv4 and IPv6 pieces that do not depend on what carries the frames:
   a responder for ARP, Neighbour Discovery and ping, a FIFO for frame streams, and in Python builders for UDP, ARP, Neighbour Discovery and ICMP echo frames with a model of
   a host's IP / UDP input, to test network gateware against. Independent of the other packages.
+- **[amaranth-ncm](packages/amaranth-ncm)**: the data path of a USB CDC-NCM network function behind a USB controller
+  chip: a parser from the host's transfer blocks (NTBs) to Ethernet frames, a wrapper from a frame to an NTB, a
+  multiplexer of NTB sources onto one endpoint, and Python models of the host's side. Descriptors and control requests are the controller's job. Its tests
+  use amaranth-ip.
 
 Each package's README has its interface contract and headline numbers; its `docs/` directory holds the design
 notes (derivations, latencies, resource estimates, test coverage, and the limitations and open questions).
@@ -83,7 +87,7 @@ git clone https://github.com/davidar/amaranth-sdr && cd amaranth-sdr
 pip install -e "packages/amaranth-dsp[test]" -e "packages/amaranth-zigbee[test]" -e "packages/amaranth-crypto[test]" \
             -e "packages/amaranth-ble[test]" -e "packages/amaranth-fx3[test]" -e "packages/amaranth-ad9361[test]" \
             -e "packages/amaranth-wifi[test]" -e "packages/amaranth-etherbone[test]" -e "packages/amaranth-vrt[test]" \
-            -e "packages/amaranth-lora[test]" -e "packages/amaranth-ip[test]"
+            -e "packages/amaranth-lora[test]" -e "packages/amaranth-ip[test]" -e "packages/amaranth-ncm[test]"
 ```
 
 Python 3.11 or newer. pip pulls in Amaranth 0.5 with its bundled Yosys (`amaranth[builtin-yosys]`, needed for
@@ -106,6 +110,7 @@ Verilog export, not for the tests), numpy and scipy.
 (cd packages/amaranth-lora && python -m pytest -q -m "not slow")         # 357 tests, about 7 minutes
 (cd packages/amaranth-lora && python -m pytest -q)                       # all 370; the 13 slow ones add about 25 minutes
 (cd packages/amaranth-ip && python -m pytest -q)                         # 28 tests, about ten seconds
+(cd packages/amaranth-ncm && python -m pytest -q)                        # 48 tests, under half a minute
 python -m pytest -q tests                                                # cross-package checks (band power vs receiver RSSI)
 ```
 
