@@ -15,6 +15,7 @@ runs stand for the gateware. Neither block uses a multiplier.
 | `amaranth_ble.tx` | `BleTx`, `BleFramer` | GFSK modulator: PDU bytes in, 60 MS/s complex out; CRC and whitening added. `BleFramer`: the framing alone, as a symbol stream for `amaranth_dsp.gfsk.GfskMod` |
 | `amaranth_ble.timedtx` | `TimedTx` | When a frame goes out: at a given sample time, or a fixed time after the end of a received frame (T_IFS), with an address match for active scanning. Holds the PDU (two banks, so the next one can be written while one waits) and reports what happened to each |
 | `amaranth_ble.csa` | `Csa2` | Channel selection algorithm #2 as a small FSM; Python references `csa1`, `csa2` |
+| `amaranth_ble.follow` | (Python only) | Following a connection from its CONNECT_IND: the PDU parsers, `ConnectionFollower` (which event is on which channel when, re-anchored on what is heard, through connection and channel map updates), `plan_receivers` for a bank with a receiver per RF channel |
 | `amaranth_ble.ccm` | `AesCcm` | Link-layer encryption for a soft CPU: AES-128 (three own cores, from `amaranth_crypto.aes`) + a CCM engine that encrypts or decrypts a whole data PDU in place with its MIC; Python references `aes128_encrypt`, `ccm_ref` |
 | `amaranth_ble.model` | | numpy golden models: framing, GFSK generator, channel emulation, bit-exact `rx_model` and `tx_model` |
 | `amaranth_ble.simutil` | | simulator harnesses `run_rx`, `run_tx`, `run_tx_frames` |

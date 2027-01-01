@@ -61,3 +61,8 @@ First release, split out of a private SDR project.
 - `spec/Link.md`: the link layer between the access address and the end of the packet (whitening, bytes, length,
   CRC-24, abort) as a literate Cryptol specification after Core Specification Vol 6 Part B. It agrees with `model.py`'s
   framing and is the reference `BleRx` is formally proved against.
+- `follow.py`: a Python model for following connections, no gateware: `parse_connect_ind`, `parse_ll_control`,
+  `ConnectionFollower` (event counter, channel and anchor time of every event from the CONNECT_IND; the first packet heard in
+  an event re-anchors it; LL_CONNECTION_UPDATE_IND and LL_CHANNEL_MAP_IND take effect at their instants; ends on
+  LL_TERMINATE_IND or supervision timeout) and `plan_receivers`, which gives each receiver of a per-channel bank the
+  connection that comes by next.
