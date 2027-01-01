@@ -75,3 +75,6 @@ First release, split out of a private SDR project.
   specification; `Halfband2` is formally proved against it at six sample widths.
 - `spec/LogEncode.md`: the 8-bit logarithmic level code as a literate Cryptol specification; `log_encode` is formally
   proved against it.
+- `host/ppsclock.py`: the host side of `ppstime` as a tool beside the package: the ppm estimate from PPS edges, UTC from
+  NMEA RMC with arm / verify / arm again, labels in both directions, VITA 49 timestamp fields, and a model of the block
+  for tests.
