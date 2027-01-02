@@ -220,6 +220,28 @@ class Hwsim:
 
 
 # ---------------------------------------------------------------------- a fake for tests (no kernel)
+def hwsim_in_netns(path):
+    """An Hwsim whose netlink socket belongs to the network namespace at `path` (/proc/PID/ns/net), so the radio it
+    creates and the frames it relays are that namespace's: the relay outside an access-point container. A socket
+    keeps the namespace it was opened in and setns() moves one thread only, so a short-lived thread joins the
+    namespace and opens the socket; nothing has to come back. The caller must be inside the user namespace that
+    owns `path` (`podman unshare ...` for a rootless container)."""
+    import os, threading
+    out = {}
+    def run():
+        try:
+            fd = os.open(path, os.O_RDONLY)
+            try: os.setns(fd, os.CLONE_NEWNET)
+            finally: os.close(fd)
+            out["hw"] = Hwsim()
+        except OSError as e:
+            out["err"] = e
+    t = threading.Thread(target=run, name="hwsim-netns"); t.start(); t.join()
+    if "err" in out:
+        raise OSError(out["err"].errno, "network namespace %s: %s (inside the user namespace that owns it?)" % (path, out["err"].strerror))
+    return out["hw"]
+
+
 class FakeHwsim:
     """Hwsim's interface without a kernel: frames from the "kernel" are queued by kernel_tx(), TX statuses and
     injected frames are recorded (.statuses, .injected). A pipe makes fileno() selectable."""

@@ -113,11 +113,21 @@ mac80211 does the rest (authentication, association, WPA2, rate control, power s
 | `session` | reads a relay pcap: joins, doze periods, frames re-handed by mac80211, TCP duplicates, uplink retries |
 | `station` | wpa_supplicant configuration for the client role (one channel, HT off) |
 | `tcp_splice` | ends clients' TCP connections inside a rootless AP container (its user-mode network otherwise resends whole windows over the lossy leg) |
+| `softap` | an access point on `SoftRadio` as a long-running relay, optionally with a wpa_supplicant client in its own network namespace: the example relay for the container below |
 | `e2e` | end to end on `SoftRadio`: hostapd, a wpa_supplicant client in its own network namespace, association, WPA2, ping, optional loss |
 
 ```
 sudo modprobe mac80211_hwsim radios=0 support_p2p_device=0      # once per boot
 sh host/hwsim-e2e.sh all                                         # rootless podman; open, WPA2, WPA2 with 20 % loss
+```
+
+`host/ap-run.sh` is the whole access point around the relay as one rootless container: hostapd (802.11g, OFDM
+rates, WPA2-PSK or open, the rates capped to what the receiver decodes), an address and DHCP / DNS for the clients
+(dnsmasq), NAT out of the container, and the TCP splice with its redirect. Nothing is created on the host.
+
+```
+sh host/ap-run.sh --soft --selftest                 # no hardware: a client joins, gets a lease, resolves a name, downloads a page
+sh host/ap-run.sh --relay 'your-relay ... @NETNS@'  # your radio: the relay on the host, its hwsim radio in the container's namespace
 ```
 
 To use it with hardware, write the radio: `wifi_tx` sends the PHY's `WIFI_TX` message, and the result, frame and
